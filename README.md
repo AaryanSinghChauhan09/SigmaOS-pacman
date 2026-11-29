@@ -20,6 +20,30 @@ sigmaos-pacman search <query>
 
 # Update system
 sigmaos-pacman update
+
+# Show package info
+sigmaos-pacman info <package>
+
+# List installed packages
+sigmaos-pacman list [query]
+
+# Check system consistency
+sigmaos-pacman check [package]
+
+# List package files
+sigmaos-pacman files <package>
+
+# List foreign (AUR) packages
+sigmaos-pacman foreign
+
+# List native (repository) packages
+sigmaos-pacman native
+
+# Clean package cache
+sigmaos-pacman clean
+
+# Sync package databases
+sigmaos-pacman sync
 ```
 
 ## Integration

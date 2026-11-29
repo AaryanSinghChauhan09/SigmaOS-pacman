@@ -10,6 +10,14 @@
 #   sigmaos-pacman remove <package>    Remove a package
 #   sigmaos-pacman search <query>      Search for a package
 #   sigmaos-pacman update              Update system
+#   sigmaos-pacman info <package>      Show package info
+#   sigmaos-pacman list [query]        List installed packages
+#   sigmaos-pacman check [package]     Check system consistency
+#   sigmaos-pacman files <package>     List package files
+#   sigmaos-pacman foreign             List foreign (AUR) packages
+#   sigmaos-pacman native              List native (repo) packages
+#   sigmaos-pacman clean               Clean package cache
+#   sigmaos-pacman sync                Sync package databases
 #
 # Exit statuses: 0 success, 1 partial failure.
 set -uo pipefail
@@ -89,13 +97,70 @@ case "$ACTION" in
     pacman -Syu --noconfirm || { err "pacman update failed"; exit 1; }
     success "System updated"
     ;;
+  info)
+    if [[ $# -eq 0 ]]; then
+      err "Usage: sigmaos-pacman info <package>"
+      exit 1
+    fi
+    info "Package info: $*"
+    pacman -Qi "$@" 2>/dev/null || pacman -Si "$@" || { err "Package not found: $*"; exit 1; }
+    ;;
+  list)
+    if [[ $# -eq 0 ]]; then
+      info "Listing installed packages"
+      pacman -Q
+    else
+      info "Listing packages matching: $*"
+      pacman -Qs "$@" || { err "No packages found matching: $*"; exit 1; }
+    fi
+    ;;
+  check)
+    if [[ $# -eq 0 ]]; then
+      info "Checking system consistency"
+      pacman -Qk || warn "System check completed with warnings"
+    else
+      info "Checking package: $*"
+      pacman -Qk "$@" || { err "Package check failed: $*"; exit 1; }
+    fi
+    ;;
+  files)
+    if [[ $# -eq 0 ]]; then
+      err "Usage: sigmaos-pacman files <package>"
+      exit 1
+    fi
+    info "Files in package: $*"
+    pacman -Ql "$@" || { err "Package not found or no files: $*"; exit 1; }
+    ;;
+  foreign)
+    info "Foreign (AUR/manual) packages"
+    pacman -Qm || warn "No foreign packages found"
+    ;;
+  native)
+    info "Native (repository) packages"
+    pacman -Qn || warn "No native packages found"
+    ;;
+  clean)
+    info "Cleaning package cache"
+    if command -v paccache >/dev/null 2>&1; then
+      paccache -r || warn "paccache failed"
+    else
+      warn "paccache not found, using pacman -Sc"
+      pacman -Sc --noconfirm || warn "pacman -Sc failed"
+    fi
+    success "Package cache cleaned"
+    ;;
+  sync)
+    info "Syncing package databases"
+    pacman -Sy || { err "pacman sync failed"; exit 1; }
+    success "Package databases synced"
+    ;;
   help|--help|-h)
-    sed -n '2,15p' "$0"
+    sed -n '2,22p' "$0"
     exit 0
     ;;
   *)
     err "Unknown action: $ACTION"
-    sed -n '2,15p' "$0"
+    sed -n '2,22p' "$0"
     exit 1
     ;;
 esac
