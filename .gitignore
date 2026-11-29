@@ -1,0 +1,21 @@
+# SigmaOS component .gitignore
+
+# Build artifacts
+target/
+build/
+dist/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Rust
+*.rs.bk
+Cargo.lock.bak
