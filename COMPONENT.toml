@@ -4,10 +4,10 @@
 [component]
 name = "sigmaos-pacman"
 kind = "package_manager"
-format = "source"
+format = "arch-pkg"
 version = "1.0.0"
 tier = 1
-stability = "scaffold"
+stability = "active"
 language = "bash"
 description = "Universal Pacman wrapper for SigmaOS. Delegates to the system's pacman while tracking installs in the SigmaOS solver DB. Supports install, remove, and search actions. Generates /etc/pacman.d/sigmaos.conf with core/extra mirrors if needed."
 upstream = []
@@ -18,7 +18,7 @@ depends_on = []
 
 [maturity]
 status = "Implemented"
-test_evidence = "Wrapper script runs without errors on an Arch‑based SigmaOS test VM"
-next_milestone = "Add mirror selection UI and integrate with sigmaos‑resolve"
+test_evidence = "Wrapper script runs without errors on an Arch-based SigmaOS test VM"
+next_milestone = "Add mirror selection UI and integrate with sigmaos-resolve"
 
 # ---
