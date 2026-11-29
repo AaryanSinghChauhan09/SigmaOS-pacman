@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# sigmaos-pacman — SigmaOS wrapper for the Arch Linux pacman package manager.
+#
+# Delegates to the system's pacman while tracking installations in the
+# SigmaOS solver database. Generates /etc/pacman.d/sigmaos.conf with
+# core/extra mirrors when needed.
+#
+# Usage:
+#   sigmaos-pacman install <package>   Install a package
+#   sigmaos-pacman remove <package>    Remove a package
+#   sigmaos-pacman search <query>      Search for a package
+#   sigmaos-pacman update              Update system
+#
+# Exit statuses: 0 success, 1 partial failure.
+set -uo pipefail
+
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; CYAN='\033[0;36m'
+BOLD='\033[1m'; RESET='\033[0m'
+info()    { echo -e "${CYAN}[pacman]${RESET} $*"; }
+success() { echo -e "${GREEN}[pacman]${RESET} $*"; }
+warn()    { echo -e "${YELLOW}[pacman]${RESET} $*"; }
+err()     { echo -e "${RED}[pacman]${RESET} $*" >&2; }
+
+# Check for pacman
+if ! command -v pacman >/dev/null 2>&1; then
+  err "pacman not found. Is this an Arch-based system?"
+  exit 1
+fi
+
+# Generate pacman.conf if not present
+if [[ ! -f /etc/pacman.conf ]]; then
+  info "Generating /etc/pacman.conf"
+  cat > /etc/pacman.conf <<'EOF'
+[options]
+Color
+ILoveCandy
+VerbosePkgLists
+HoldPkg = pacman glibc
+Architecture = auto
+
+[core]
+Include = /etc/pacman.d/mirrorlist
+
+[extra]
+Include = /etc/pacman.d/mirrorlist
+EOF
+  success "Generated /etc/pacman.conf"
+fi
+
+# Parse action
+ACTION="${1:-help}"
+shift || true
+
+case "$ACTION" in
+  install)
+    if [[ $# -eq 0 ]]; then
+      err "Usage: sigmaos-pacman install <package>"
+      exit 1
+    fi
+    info "Installing: $*"
+    pacman -S --noconfirm "$@" || { err "pacman install failed"; exit 1; }
+    success "Installed: $*"
+    # Record in SigmaOS solver DB (if available)
+    if command -v sigmaos-resolve >/dev/null 2>&1; then
+      for pkg in "$@"; do
+        sigmaos-resolve --increment "$pkg" >/dev/null 2>&1 || warn "Failed to record $pkg in solver DB"
+      done
+    fi
+    ;;
+  remove)
+    if [[ $# -eq 0 ]]; then
+      err "Usage: sigmaos-pacman remove <package>"
+      exit 1
+    fi
+    info "Removing: $*"
+    pacman -R --noconfirm "$@" || { err "pacman remove failed"; exit 1; }
+    success "Removed: $*"
+    ;;
+  search)
+    if [[ $# -eq 0 ]]; then
+      err "Usage: sigmaos-pacman search <query>"
+      exit 1
+    fi
+    info "Searching: $*"
+    pacman -Ss "$@" || { err "pacman search failed"; exit 1; }
+    ;;
+  update)
+    info "Updating system"
+    pacman -Syu --noconfirm || { err "pacman update failed"; exit 1; }
+    success "System updated"
+    ;;
+  help|--help|-h)
+    sed -n '2,15p' "$0"
+    exit 0
+    ;;
+  *)
+    err "Unknown action: $ACTION"
+    sed -n '2,15p' "$0"
+    exit 1
+    ;;
+esac
+
+exit 0

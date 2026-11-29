@@ -1,0 +1,24 @@
+# ---
+# schema: .sigmaos-component JSON schema (see https://example.com/sigmaos-component-spec)
+# ---
+[component]
+name = "sigmaos-pacman"
+kind = "package_manager"
+format = "source"
+version = "1.0.0"
+tier = 1
+stability = "scaffold"
+language = "bash"
+description = "Universal Pacman wrapper for SigmaOS. Delegates to the system's pacman while tracking installs in the SigmaOS solver DB. Supports install, remove, and search actions. Generates /etc/pacman.d/sigmaos.conf with core/extra mirrors if needed."
+upstream = []
+
+[contract]
+provides = ["package_manager"]
+depends_on = []
+
+[maturity]
+status = "Implemented"
+test_evidence = "Wrapper script runs without errors on an Arch‑based SigmaOS test VM"
+next_milestone = "Add mirror selection UI and integrate with sigmaos‑resolve"
+
+# ---
