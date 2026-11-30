@@ -187,4 +187,53 @@ mod tests {
         let loaded = PacmanManager::new(path).unwrap();
         assert_eq!(loaded.packages.len(), 1);
     }
+
+    #[test]
+    fn test_package_structure() {
+        let pkg = Package {
+            name: "test-package".to_string(),
+            version: Some("1.0.0".to_string()),
+            installed: true,
+            installed_at: Some(Utc::now()),
+        };
+        assert_eq!(pkg.name, "test-package");
+        assert_eq!(pkg.version, Some("1.0.0".to_string()));
+        assert!(pkg.installed);
+        assert!(pkg.installed_at.is_some());
+    }
+
+    #[test]
+    fn test_package_not_installed() {
+        let pkg = Package {
+            name: "test-package".to_string(),
+            version: None,
+            installed: false,
+            installed_at: None,
+        };
+        assert!(!pkg.installed);
+        assert!(pkg.installed_at.is_none());
+    }
+
+    #[test]
+    fn test_error_display() {
+        let err = PacmanError::PacmanNotFound;
+        assert!(err.to_string().contains("Pacman not found"));
+    }
+
+    #[test]
+    fn test_save_creates_directories() {
+        let temp_dir = tempdir().unwrap();
+        let path = temp_dir.path().join("nested/dir/pacman.json");
+        let mgr = PacmanManager::new(path.clone()).unwrap();
+        mgr.save().unwrap();
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn test_load_nonexistent_file() {
+        let temp_dir = tempdir().unwrap();
+        let path = temp_dir.path().join("nonexistent.json");
+        let mgr = PacmanManager::new(path).unwrap();
+        assert_eq!(mgr.packages.len(), 0);
+    }
 }
