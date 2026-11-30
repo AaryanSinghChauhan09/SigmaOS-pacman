@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! SigmaOS pacman — Pacman package manager wrapper.
 //!
 //! Delegates to the system's pacman while tracking installations
