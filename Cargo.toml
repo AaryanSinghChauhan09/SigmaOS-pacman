@@ -2,31 +2,23 @@
 name = "sigmaos_pacman"
 version = "0.1.0"
 edition = "2021"
-authors = ["SigmaOS Team"]
-description = "Package manager implementation for SigmaOS inspired by Arch Linux pacman"
-license = "MIT OR GPL-2.0"
-repository = "https://github.com/AaryanSinghChauhan09/SigmaOS-pacman"
-readme = "README.md"
-keywords = ["pacman", "package", "manager", "arch", "linux"]
-categories = ["os", "package-management"]
+license = "GPL-3.0-or-later"
+description = "SigmaOS component: Pacman package manager wrapper"
+
+[lib]
+name = "sigmaos_pacman"
+path = "src/lib.rs"
+
+[[bin]]
+name = "sigmaos-pacman"
+path = "src/main.rs"
 
 [dependencies]
-anyhow = "1.0"
-thiserror = "1.0"
 serde = { version = "1.0", features = ["derive"] }
-parking_lot = "0.12"
-bitflags = "2.0"
+serde_json = "1.0"
+dirs = "5.0"
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "1.0"
 
 [dev-dependencies]
-tempfile = "3.0"
-
-[profile.dev]
-opt-level = 0
-debug = false
-incremental = false
-
-[profile.release]
-opt-level = 3
-lto = true
-codegen-units = 1
-strip = true
+tempfile = "3"

@@ -1,10 +1,21 @@
-/target
-Cargo.lock
+# SigmaOS component .gitignore
+
+# Build artifacts
+target/
+build/
+dist/
+
+# IDE
+.vscode/
+.idea/
 *.swp
 *.swo
 *~
-.DS_Store
-# SigmaOS .gitignore policy
-# *.md files (except README.md) are kept in GitHub Wikis, not main branch
-# This keeps repositories clean and follows the Omarchy Linux model
 
+# OS
+.DS_Store
+Thumbs.db
+
+# Rust
+*.rs.bk
+Cargo.lock.bak
