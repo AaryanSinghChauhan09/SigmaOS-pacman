@@ -50,6 +50,7 @@ fn usage() -> ! {
     eprintln!("  verify [pkg]          Verify installed file integrity (-Qk)");
     eprintln!("  clean [all]           Remove cached package archives (-Sc/-Scc)");
     eprintln!("  pkgfile [--files] <archive>   Inspect a .pkg.tar.* file (pacman -W)");
+    eprintln!("  installed <pkg>       Check if a package is installed (pacman -Q)");
     process::exit(1);
 }
 
@@ -426,6 +427,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     eprintln!("{} issue(s) found", total);
                     process::exit(1);
                 }
+            }
+        }
+        "installed" => {
+            // installed <pkg>: exact-name localdb lookup (pacman -Q).
+            need_args(&args, 3, "installed");
+            let installed = pm.list_installed()?.iter().any(|p| p.name == args[2]);
+            if installed {
+                println!("{}", args[2]);
+            } else {
+                process::exit(1);
             }
         }
         // pacman -W: query a package archive file directly
