@@ -17,6 +17,7 @@ pub mod hook;
 pub mod package;
 pub mod pacman;
 pub mod pkgfile;
+pub mod printfmt;
 pub mod repository;
 pub mod solver;
 pub mod transaction;

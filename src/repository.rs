@@ -169,6 +169,35 @@ impl Repository {
 /// Handles both layouts: a flat directory of `desc` files, or the
 /// per-package subdirectory layout (`<pkg>/desc`).
 fn load_db_dir(dir: &Path) -> Result<HashMap<String, Package>> {
+    // A repository directory may contain a pacman `repo.db.tar.gz`
+    // (or `repo.db`) archive instead of loose desc dirs — the layout
+    // produced by repo-add/repo-remove and served by real mirrors.
+    // Extract it and load the per-package dirs inside.
+    for db_name in ["repo.db.tar.gz", "repo.db"] {
+        let db = dir.join(db_name);
+        if db.is_file() {
+            let tmp = std::env::temp_dir().join(format!(
+                "sigmaos-db-{}-{}",
+                std::process::id(),
+                db_name.replace('.', "_")
+            ));
+            let _ = std::fs::remove_dir_all(&tmp);
+            std::fs::create_dir_all(&tmp)?;
+            let status = Command::new("tar")
+                .arg("-xf")
+                .arg(&db)
+                .arg("-C")
+                .arg(&tmp)
+                .status()?;
+            if !status.success() {
+                let _ = std::fs::remove_dir_all(&tmp);
+                anyhow::bail!("failed to extract {}", db.display());
+            }
+            let result = load_db_dir(&tmp);
+            let _ = std::fs::remove_dir_all(&tmp);
+            return result;
+        }
+    }
     let mut out = HashMap::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
@@ -196,6 +225,32 @@ fn load_db_dir(dir: &Path) -> Result<HashMap<String, Package>> {
 /// Pacman files dbs use the same per-package subdirectory layout as
 /// sync dbs, but each dir contains a `files` file instead of `desc`.
 fn load_files_dir(dir: &Path) -> Result<HashMap<String, Vec<FileEntry>>> {
+    // Handle packed files db archives like load_db_dir does for descs.
+    for db_name in ["files.db.tar.gz", "files.tar.gz"] {
+        let db = dir.join(db_name);
+        if db.is_file() {
+            let tmp = std::env::temp_dir().join(format!(
+                "sigmaos-filesdb-{}-{}",
+                std::process::id(),
+                db_name.replace('.', "_")
+            ));
+            let _ = std::fs::remove_dir_all(&tmp);
+            std::fs::create_dir_all(&tmp)?;
+            let status = Command::new("tar")
+                .arg("-xf")
+                .arg(&db)
+                .arg("-C")
+                .arg(&tmp)
+                .status()?;
+            if !status.success() {
+                let _ = std::fs::remove_dir_all(&tmp);
+                anyhow::bail!("failed to extract {}", db.display());
+            }
+            let result = load_files_dir(&tmp);
+            let _ = std::fs::remove_dir_all(&tmp);
+            return result;
+        }
+    }
     let mut out = HashMap::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;

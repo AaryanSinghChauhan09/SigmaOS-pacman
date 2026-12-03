@@ -7,6 +7,7 @@
 
 use sigmaos_pacman::package::{InstallReason, Package};
 use sigmaos_pacman::pacman::{FileIssue, Pacman};
+use sigmaos_pacman::printfmt;
 use std::path::PathBuf;
 use std::process;
 
@@ -159,21 +160,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         "info" => {
-            need_args(&args, 3, "info");
-            // pacman -Si reads the sync dbs; sync first when repos exist.
+            // info [--print <fmt>] <pkg>
+            let mut print_fmt: Option<String> = None;
+            let mut target: Option<String> = None;
+            let mut i = 2;
+            while i < args.len() {
+                if args[i] == "--print" {
+                    i += 1;
+                    print_fmt = Some(args.get(i).ok_or("info: --print needs a format")?.clone());
+                } else {
+                    target = Some(args[i].clone());
+                }
+                i += 1;
+            }
+            let target = target.ok_or("info: missing package name")?;
             if !pm.repositories.is_empty() {
                 pm.sync()?;
             }
-            let p = pm.info(&args[2])?;
-            println!("Name        : {}", p.name);
-            println!("Version     : {}", p.version);
-            println!("Repo        : {}", p.repo);
-            println!("Arch        : {}", p.arch);
-            println!("Description : {}", p.description);
-            println!("URL         : {}", p.url);
-            println!("License     : {}", p.license);
-            println!("Depends     : {}", p.depends.join(" "));
-            println!("Size        : {}", p.size);
+            let p = pm.info(&target)?;
+            if let Some(fmt) = print_fmt {
+                println!("{}", printfmt::format_package(&p, &fmt));
+            } else {
+                println!("Name        : {}", p.name);
+                println!("Version     : {}", p.version);
+                println!("Repo        : {}", p.repo);
+                println!("Arch        : {}", p.arch);
+                println!("Description : {}", p.description);
+                println!("URL         : {}", p.url);
+                println!("License     : {}", p.license);
+                println!("Depends     : {}", p.depends.join(" "));
+                println!("Size        : {}", p.size);
+            }
         }
         "list" => {
             let q = args.get(2).map(|s| s.as_str());
