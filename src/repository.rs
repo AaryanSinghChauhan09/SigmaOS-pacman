@@ -465,6 +465,7 @@ pub(crate) fn parse_desc(text: &str) -> Option<Package> {
                 Some("PROVIDES") => Some("provides"),
                 Some("REPLACES") => Some("replaces"),
                 Some("LICENSE") => Some("license"),
+                Some("BACKUP") => Some("backup"),
                 _ => None,
             };
             in_list = list.is_some();
@@ -482,6 +483,7 @@ pub(crate) fn parse_desc(text: &str) -> Option<Package> {
                     Some("conflicts") => p.conflicts.push(t.to_string()),
                     Some("provides") => p.provides.push(t.to_string()),
                     Some("replaces") => p.replaces.push(t.to_string()),
+                    Some("backup") => p.backup.push(t.trim_start_matches('/').to_string()),
                     Some("license") => {
                         if !p.license.is_empty() {
                             p.license.push(' ');

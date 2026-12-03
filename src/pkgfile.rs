@@ -91,6 +91,7 @@ fn parse_pkginfo(text: &str) -> Result<Package> {
                 "conflict" => p.conflicts.push(v.to_string()),
                 "provides" => p.provides.push(v.to_string()),
                 "replaces" => p.replaces.push(v.to_string()),
+                "backup" => p.backup.push(v.trim_start_matches('/').to_string()),
                 _ => {}
             }
         }

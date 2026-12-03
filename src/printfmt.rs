@@ -91,6 +91,7 @@ mod tests {
             conflicts: vec!["old-foo".into()],
             provides: vec!["foo-git".into()],
             replaces: vec![],
+            backup: vec![],
             files: vec![],
             scripts: PackageScripts::default(),
             repo: "core".into(),

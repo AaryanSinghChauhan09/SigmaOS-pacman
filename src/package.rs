@@ -20,6 +20,9 @@ pub struct Package {
     pub conflicts: Vec<String>,
     pub provides: Vec<String>,
     pub replaces: Vec<String>,
+    /// Conffiles (pacman `backup` array): preserved as `.pacsave` on
+    /// remove and `.pacnew` on upgrade when modified.
+    pub backup: Vec<String>,
     pub files: Vec<FileEntry>,
     pub scripts: PackageScripts,
     pub repo: String,
@@ -84,6 +87,7 @@ impl Package {
             conflicts: Vec::new(),
             provides: Vec::new(),
             replaces: Vec::new(),
+            backup: Vec::new(),
             files: Vec::new(),
             scripts: PackageScripts::default(),
             repo: String::new(),

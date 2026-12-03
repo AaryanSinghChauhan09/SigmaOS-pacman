@@ -111,6 +111,13 @@ impl PackageDatabase {
                     desc.push('\n');
                 }
             }
+            if !pkg.backup.is_empty() {
+                desc.push_str("%BACKUP%\n");
+                for b in &pkg.backup {
+                    desc.push_str(b);
+                    desc.push('\n');
+                }
+            }
             desc.push_str(&format!(
                 "%ISIZE%\n{}\n%CSIZE%\n{}\n%REASON%\n{}\n",
                 pkg.installed_size,

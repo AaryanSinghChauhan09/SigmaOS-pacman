@@ -222,13 +222,26 @@ impl Pacman {
             }
         }
 
-        // Upgrade path: drop the previous installation first.
-        if self.database.is_installed(&pkg.name) {
+        // Upgrade path: drop the previous installation's payload (keeping
+        // conffiles for .pacnew handling) and its db entry, then install
+        // with upgrade hooks — same as pacman -U over an installed pkg.
+        let upgrading = self.database.is_installed(&pkg.name);
+        if upgrading {
+            if let Ok(old) = self.database.get_installed(&pkg.name) {
+                self.remove_payload_inner(&old, true)?;
+            }
             self.database.remove(&pkg.name)?;
         }
-        self.install_package(&pkg, Some(archive))?;
+        self.install_package_phase(&pkg, Some(archive), upgrading)?;
         self.database.save()?;
-        self.execute_hooks("post-install", &pkg.name)?;
+        self.execute_hooks(
+            if upgrading {
+                "post-upgrade"
+            } else {
+                "post-install"
+            },
+            &pkg.name,
+        )?;
         Ok(pkg)
     }
 
@@ -1075,12 +1088,20 @@ impl Pacman {
             Some(p) => Some(p.to_path_buf()),
             None => self.download_package(&pkg),
         };
+        // On upgrade, snapshot existing conffiles so modified ones can be
+        // preserved as `.pacnew` after the new payload is extracted.
+        let old_conffiles = if upgrade {
+            self.snapshot_conffiles(&pkg)?
+        } else {
+            std::collections::HashMap::new()
+        };
         if let Some(ap) = archive_path {
             let (entries, scripts) = crate::pkgfile::extract_package(&ap, &self.root)?;
             pkg.files = entries;
             if pkg.installed_size == 0 {
                 pkg.installed_size = pkg.files.iter().map(|f| f.size).sum();
             }
+            self.preserve_pacnew(&pkg, &old_conffiles)?;
             // `.INSTALL` hooks run with the payload already staged
             // (extract_package writes files first); pre_* hooks still
             // execute before the localdb commit, matching pacman's
@@ -1202,12 +1223,28 @@ impl Pacman {
     }
 
     /// Delete an installed package's payload files under `self.root`.
+    ///
+    /// Conffiles listed in `pkg.backup` are preserved as `<path>.pacsave`
+    /// (pacman's default `-R` behavior); everything else is removed.
     fn remove_payload(&self, pkg: &Package) -> Result<()> {
+        self.remove_payload_inner(pkg, false)
+    }
+
+    /// `keep_conffiles` leaves `backup` files in place — used on upgrade,
+    /// where the incoming payload decides between overwrite and `.pacnew`.
+    fn remove_payload_inner(&self, pkg: &Package, keep_conffiles: bool) -> Result<()> {
         for f in &pkg.files {
             if f.path.components().any(|c| c.as_os_str() == "..") {
                 continue;
             }
             let path = self.root.join(&f.path);
+            if pkg.backup.iter().any(|b| Path::new(b) == f.path) {
+                if keep_conffiles {
+                    continue;
+                }
+                self.save_as_pacsave(&path)?;
+                continue;
+            }
             match std::fs::remove_file(&path) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -1222,6 +1259,72 @@ impl Pacman {
         Ok(())
     }
 
+    /// Rename `path` to `path.pacsave`, replacing any stale `.pacsave`.
+    fn save_as_pacsave(&self, path: &Path) -> Result<()> {
+        if !path.exists() {
+            return Ok(());
+        }
+        let mut dst = path.as_os_str().to_os_string();
+        dst.push(".pacsave");
+        let dst = PathBuf::from(dst);
+        if dst.exists() {
+            std::fs::remove_file(&dst)?;
+        }
+        std::fs::rename(path, &dst)?;
+        Ok(())
+    }
+
+    /// Read the current on-disk contents of a package's conffiles before
+    /// an upgrade extracts the new payload.
+    fn snapshot_conffiles(
+        &self,
+        pkg: &Package,
+    ) -> Result<std::collections::HashMap<PathBuf, Vec<u8>>> {
+        let mut map = std::collections::HashMap::new();
+        for b in &pkg.backup {
+            let path = self.root.join(b);
+            if path.is_file() {
+                if let Ok(bytes) = std::fs::read(&path) {
+                    map.insert(PathBuf::from(b), bytes);
+                }
+            }
+        }
+        Ok(map)
+    }
+
+    /// After an upgrade extraction, move each conffile that existed before
+    /// and differs from the snapshot to `<path>.pacnew` — pacman's
+    /// "modified conffile" preservation.
+    fn preserve_pacnew(
+        &self,
+        pkg: &Package,
+        old: &std::collections::HashMap<PathBuf, Vec<u8>>,
+    ) -> Result<()> {
+        for b in &pkg.backup {
+            let Some(old_bytes) = old.get(&PathBuf::from(b)) else {
+                continue;
+            };
+            let path = self.root.join(b);
+            let Ok(new_bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            if new_bytes == *old_bytes {
+                continue;
+            }
+            let mut dst = path.as_os_str().to_os_string();
+            dst.push(".pacnew");
+            let dst = PathBuf::from(dst);
+            if dst.exists() {
+                std::fs::remove_file(&dst)?;
+            }
+            std::fs::rename(&path, &dst)?;
+            // Restore the user's modified conffile — pacman keeps the
+            // old file in place and offers the new one as .pacnew.
+            std::fs::write(&path, old_bytes)?;
+        }
+        Ok(())
+    }
+
     /// Upgrade package
     fn upgrade_package(
         &mut self,
@@ -1230,8 +1333,10 @@ impl Pacman {
         _to_version: &str,
     ) -> Result<()> {
         // Remove old version's payload files, then its db entry.
+        // Conffiles stay in place — install_package_phase preserves
+        // modified ones as `.pacnew` after extraction.
         if let Ok(old) = self.database.get_installed(package_name) {
-            self.remove_payload(&old)?;
+            self.remove_payload_inner(&old, true)?;
         }
         self.database.remove(package_name)?;
 
@@ -1685,6 +1790,80 @@ mod tests {
         let marker = pacman.root.join("hook-marker");
         assert!(marker.is_file(), "post_install hook should have run");
         assert_eq!(std::fs::read_to_string(marker).unwrap(), "ran-scriptpkg\n");
+    }
+
+    /// Build a test archive containing a conffile listed in `backup`.
+    fn write_conf_archive(dir: &std::path::Path, name: &str, conf: &str) -> std::path::PathBuf {
+        let src = dir.join(format!("src-{name}-{}", conf.len()));
+        std::fs::create_dir_all(src.join("etc")).unwrap();
+        std::fs::write(
+            src.join(".PKGINFO"),
+            format!(
+                "pkgname = {}\npkgver = 1.0-1\npkgdesc = T\nurl = https://x\n\
+                 arch = x86_64\nsize = 1\nlicense = MIT\nbackup = etc/app.conf\n",
+                name
+            ),
+        )
+        .unwrap();
+        std::fs::write(src.join("etc/app.conf"), conf).unwrap();
+        let archive = dir.join(format!("{}-1.0-1-x86_64.pkg.tar.gz", name));
+        let ok = std::process::Command::new("tar")
+            .args(["-czf"])
+            .arg(&archive)
+            .arg("-C")
+            .arg(&src)
+            .arg(".")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        archive
+    }
+
+    #[test]
+    fn remove_saves_conffile_as_pacsave() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = write_conf_archive(tmp.path(), "confpkg", "v1");
+        let mut pacman = Pacman::new().unwrap();
+        pacman.database =
+            crate::database::PackageDatabase::with_path(tmp.path().join("local")).unwrap();
+        pacman.root = tmp.path().join("root");
+        pacman.install_local(&archive).unwrap();
+        // User edits the conffile, then removes the package.
+        std::fs::write(pacman.root.join("etc/app.conf"), "user-edited").unwrap();
+        pacman.remove("confpkg").unwrap();
+        assert!(!pacman.root.join("etc/app.conf").exists());
+        assert_eq!(
+            std::fs::read_to_string(pacman.root.join("etc/app.conf.pacsave")).unwrap(),
+            "user-edited"
+        );
+    }
+
+    #[test]
+    fn upgrade_preserves_modified_conffile_as_pacnew() {
+        let tmp = tempfile::tempdir().unwrap();
+        let v1 = write_conf_archive(tmp.path(), "confpkg2", "old-default");
+        // Second archive with different default content (same name → upgrade).
+        let v2dir = tmp.path().join("v2");
+        std::fs::create_dir_all(&v2dir).unwrap();
+        let v2 = write_conf_archive(&v2dir, "confpkg2", "new-default");
+        let mut pacman = Pacman::new().unwrap();
+        pacman.database =
+            crate::database::PackageDatabase::with_path(tmp.path().join("local")).unwrap();
+        pacman.root = tmp.path().join("root");
+        pacman.install_local(&v1).unwrap();
+        // User modifies the conffile.
+        std::fs::write(pacman.root.join("etc/app.conf"), "user-edited").unwrap();
+        pacman.install_local(&v2).unwrap();
+        // Old modified file stays; new default lands as .pacnew.
+        assert_eq!(
+            std::fs::read_to_string(pacman.root.join("etc/app.conf")).unwrap(),
+            "user-edited"
+        );
+        assert_eq!(
+            std::fs::read_to_string(pacman.root.join("etc/app.conf.pacnew")).unwrap(),
+            "new-default"
+        );
     }
 
     #[test]
