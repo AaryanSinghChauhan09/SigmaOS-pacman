@@ -339,6 +339,37 @@ impl Pacman {
         Ok(missing)
     }
 
+    /// Check arbitrary dependency specs for satisfiability
+    /// (`pacman -T dep...` semantics) — does not install anything.
+    ///
+    /// Returns the subset of `specs` that cannot be resolved against
+    /// installed packages or registered repositories.
+    pub fn check_specs(&self, specs: &[String]) -> Result<Vec<String>> {
+        let installed = self.database.list_installed()?;
+        let repo_pkgs: Vec<Package> = self
+            .repositories
+            .values()
+            .flat_map(|r| r.list_packages().into_iter().cloned())
+            .collect();
+        let all: Vec<&Package> = installed.iter().chain(repo_pkgs.iter()).collect();
+
+        let mut missing = Vec::new();
+        for dep_str in specs {
+            let spec = crate::solver::parse_spec(dep_str);
+            let found = crate::solver::resolve_name(
+                &spec,
+                &all,
+                |p| p.name.as_str(),
+                |p| p.provides.as_slice(),
+                |p| p.version.as_str(),
+            );
+            if found.is_none() {
+                missing.push(dep_str.clone());
+            }
+        }
+        Ok(missing)
+    }
+
     /// Set a package's install reason (`pacman -D --asexplicit/--asdeps`).
     pub fn set_install_reason(
         &mut self,
@@ -584,7 +615,7 @@ impl Pacman {
     }
 
     /// Find package in repositories
-    fn find_package(&self, package_name: &str) -> Result<Package> {
+    pub fn find_package(&self, package_name: &str) -> Result<Package> {
         // Search in repositories
         for repo in self.repositories.values() {
             if let Some(package) = repo.get_package(package_name) {
@@ -958,6 +989,24 @@ mod tests {
 
         let missing = pacman.check_deps("app").unwrap();
         assert_eq!(missing, vec!["libb>=2.0".to_string(), "ghost".to_string()]);
+    }
+
+    #[test]
+    fn check_specs_resolves_installed_and_repo_packages() {
+        let mut pacman = Pacman::new().unwrap();
+        let mut repo = Repository::new("core", "file:///core").unwrap();
+        repo.add_package(Package::new("curl", "8.0"));
+        pacman.repositories.insert("core".to_string(), repo);
+        pacman.database.add(Package::new("zlib", "1.3")).unwrap();
+
+        let missing = pacman
+            .check_specs(&[
+                "curl".to_string(),
+                "zlib>=1.2".to_string(),
+                "ghost".to_string(),
+            ])
+            .unwrap();
+        assert_eq!(missing, vec!["ghost".to_string()]);
     }
 
     #[test]

@@ -42,6 +42,7 @@ fn usage() -> ! {
     eprintln!("  deps                  List dependency-installed packages (-Qd)");
     eprintln!("  orphans               List orphaned dependencies (-Qtd)");
     eprintln!("  reason <pkg> <install|depend>   Set install reason (pacman -D)");
+    eprintln!("  check <pkg|dep>...    Check dependency satisfiability (pacman -T)");
     eprintln!("  verify [pkg]          Verify installed file integrity (-Qk)");
     process::exit(1);
 }
@@ -216,6 +217,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             pm.set_install_reason(&args[2], reason)?;
             println!("{} marked as {}", args[2], args[3]);
+        }
+        "check" => {
+            need_args(&args, 3, "check");
+            // Args are dependency specs; if one is a bare package name,
+            // also check that package's own depends.
+            let mut specs = Vec::new();
+            for arg in &args[2..] {
+                if let Ok(pkg) = pm.find_package(arg).or_else(|_| pm.database.get(arg)) {
+                    for dep in &pkg.depends {
+                        specs.push(dep.clone());
+                    }
+                } else {
+                    specs.push(arg.clone());
+                }
+            }
+            let missing = pm.check_specs(&specs)?;
+            if missing.is_empty() {
+                println!("All dependencies satisfied");
+            } else {
+                for m in &missing {
+                    println!("missing: {}", m);
+                }
+                process::exit(1);
+            }
         }
         "verify" => {
             if args.len() >= 3 {
