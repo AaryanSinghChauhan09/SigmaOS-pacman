@@ -87,11 +87,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "install" => {
             need_args(&args, 3, "install");
-            // Ensure repo dbs are fresh before resolving.
-            pm.sync()?;
+            // Ensure repo dbs are fresh before resolving repo packages.
+            if !pm.repositories.is_empty() {
+                pm.sync()?;
+            }
             for name in &args[2..] {
-                println!("Installing {}", name);
-                pm.install_with_deps(name)?;
+                let path = PathBuf::from(name);
+                if sigmaos_pacman::pkgfile::is_package_archive(&path) {
+                    // pacman -U: install from a local package archive.
+                    println!("Installing {}", name);
+                    let pkg = pm.install_local(&path)?;
+                    println!("Installed {} {}", pkg.name, pkg.version);
+                } else {
+                    println!("Installing {}", name);
+                    pm.install_with_deps(name)?;
+                }
             }
             println!("Installed");
         }

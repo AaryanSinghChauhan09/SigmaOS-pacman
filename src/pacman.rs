@@ -127,6 +127,64 @@ impl Pacman {
         Ok(())
     }
 
+    /// Install a package from a local `.pkg.tar.*` archive (`pacman -U`).
+    ///
+    /// Loads metadata via [`crate::pkgfile`], pulls any unsatisfied
+    /// dependencies from registered repositories, replaces an existing
+    /// installation of the same package, then records it in the localdb.
+    pub fn install_local(&mut self, archive: &std::path::Path) -> Result<Package> {
+        let pkg = crate::pkgfile::load_package_archive(archive)?;
+
+        // Pull in missing dependencies from repositories first.
+        let installed = self.database.list_installed()?;
+        let repo_pkgs: Vec<Package> = self
+            .repositories
+            .values()
+            .flat_map(|r| r.list_packages().into_iter().cloned())
+            .collect();
+        for dep_str in &pkg.depends {
+            let spec = crate::solver::parse_spec(dep_str);
+            let inst_hit = crate::solver::resolve_name(
+                &spec,
+                &installed,
+                |p| p.name.as_str(),
+                |p| p.provides.as_slice(),
+                |p| p.version.as_str(),
+            );
+            if inst_hit.is_some() {
+                continue;
+            }
+            // Find a repo package that satisfies the spec and install it.
+            let repo_hit = crate::solver::resolve_name(
+                &spec,
+                &repo_pkgs,
+                |p| p.name.as_str(),
+                |p| p.provides.as_slice(),
+                |p| p.version.as_str(),
+            )
+            .map(|p| p.name.clone());
+            match repo_hit {
+                Some(name) => {
+                    self.install_with_deps(&name)?;
+                }
+                None => anyhow::bail!(
+                    "cannot satisfy dependency '{}' required by {}",
+                    dep_str,
+                    pkg.name
+                ),
+            }
+        }
+
+        // Upgrade path: drop the previous installation first.
+        if self.database.is_installed(&pkg.name) {
+            self.database.remove(&pkg.name)?;
+        }
+        self.install_package(&pkg)?;
+        self.database.save()?;
+        self.execute_hooks("post-install", &pkg.name)?;
+        Ok(pkg)
+    }
+
     /// Install package group
     pub fn install_group(&mut self, group_name: &str) -> Result<()> {
         let package_names: Vec<String> = match self.groups.get(group_name) {
@@ -1091,5 +1149,78 @@ mod tests {
         pacman.database.add(app).unwrap();
         pacman.database.add(lib).unwrap();
         assert!(pacman.orphaned_packages().unwrap().is_empty());
+    }
+
+    fn write_test_archive(dir: &std::path::Path, name: &str, depends: &str) -> std::path::PathBuf {
+        let src = dir.join("src");
+        std::fs::create_dir_all(src.join("usr/bin")).unwrap();
+        std::fs::write(
+            src.join(".PKGINFO"),
+            format!(
+                "pkgname = {}\npkgver = 1.0-1\npkgdesc = T\nurl = https://x\n\
+                 arch = x86_64\nsize = 1\nlicense = MIT\n{}",
+                name, depends
+            ),
+        )
+        .unwrap();
+        std::fs::write(src.join("usr/bin/tool"), "bin").unwrap();
+        let archive = dir.join(format!("{}-1.0-1-x86_64.pkg.tar.gz", name));
+        let ok = std::process::Command::new("tar")
+            .args(["-czf"])
+            .arg(&archive)
+            .arg("-C")
+            .arg(&src)
+            .arg(".")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        archive
+    }
+
+    #[test]
+    fn install_local_registers_package_and_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = write_test_archive(tmp.path(), "toolpkg", "");
+        let mut pacman = Pacman::new().unwrap();
+        pacman.database =
+            crate::database::PackageDatabase::with_path(tmp.path().join("local")).unwrap();
+        let pkg = pacman.install_local(&archive).unwrap();
+        assert_eq!(pkg.name, "toolpkg");
+        assert_eq!(pkg.version, "1.0-1");
+        assert!(pacman.database.is_installed("toolpkg"));
+        assert!(pacman
+            .database
+            .get("toolpkg")
+            .unwrap()
+            .files
+            .iter()
+            .any(|f| f.path.ends_with("usr/bin/tool")));
+    }
+
+    #[test]
+    fn install_local_pulls_deps_from_repos() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = write_test_archive(tmp.path(), "appkg", "depend = libdep\n");
+        let mut pacman = Pacman::new().unwrap();
+        pacman.database =
+            crate::database::PackageDatabase::with_path(tmp.path().join("local")).unwrap();
+        let mut repo = Repository::new("extra", "file:///extra").unwrap();
+        repo.add_package(Package::new("libdep", "2.0"));
+        pacman.repositories.insert("extra".to_string(), repo);
+        pacman.install_local(&archive).unwrap();
+        assert!(pacman.database.is_installed("appkg"));
+        assert!(pacman.database.is_installed("libdep"));
+    }
+
+    #[test]
+    fn install_local_fails_on_unsatisfiable_dep() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = write_test_archive(tmp.path(), "badpkg", "depend = ghost\n");
+        let mut pacman = Pacman::new().unwrap();
+        pacman.database =
+            crate::database::PackageDatabase::with_path(tmp.path().join("local")).unwrap();
+        assert!(pacman.install_local(&archive).is_err());
+        assert!(!pacman.database.is_installed("badpkg"));
     }
 }
