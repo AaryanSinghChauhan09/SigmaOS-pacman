@@ -294,6 +294,45 @@ impl Pacman {
         Ok(())
     }
 
+    /// Check whether a package's dependencies are satisfiable
+    /// (`pacman -T` equivalent) — does not install anything.
+    ///
+    /// Returns the list of unsatisfied dependency specs; an empty vec
+    /// means every dependency resolves against installed packages or
+    /// registered repositories (including `provides` entries).
+    pub fn check_deps(&self, package_name: &str) -> Result<Vec<String>> {
+        // Look up in repos first, then the localdb.
+        let package = match self.find_package(package_name) {
+            Ok(p) => p,
+            Err(_) => self.database.get(package_name)?,
+        };
+
+        // Candidates: everything installed plus everything in repos.
+        let installed = self.database.list_installed()?;
+        let repo_pkgs: Vec<Package> = self
+            .repositories
+            .values()
+            .flat_map(|r| r.list_packages().into_iter().cloned())
+            .collect();
+        let all: Vec<&Package> = installed.iter().chain(repo_pkgs.iter()).collect();
+
+        let mut missing = Vec::new();
+        for dep_str in &package.depends {
+            let spec = crate::solver::parse_spec(dep_str);
+            let found = crate::solver::resolve_name(
+                &spec,
+                &all,
+                |p| p.name.as_str(),
+                |p| p.provides.as_slice(),
+                |p| p.version.as_str(),
+            );
+            if found.is_none() {
+                missing.push(dep_str.clone());
+            }
+        }
+        Ok(missing)
+    }
+
     /// Set a package's install reason (`pacman -D --asexplicit/--asdeps`).
     pub fn set_install_reason(
         &mut self,
@@ -756,5 +795,31 @@ mod tests {
         assert!(pacman
             .set_install_reason("ghost", crate::package::InstallReason::Depend)
             .is_err());
+    }
+
+    #[test]
+    fn check_deps_reports_missing_and_satisfied() {
+        let mut pacman = Pacman::new().unwrap();
+        let mut repo = Repository::new("extra", "file:///extra").unwrap();
+        let mut app = Package::new("app", "1.0");
+        app.depends = vec![
+            "liba".to_string(),
+            "libb>=2.0".to_string(),
+            "ghost".to_string(),
+        ];
+        let mut liba = Package::new("liba", "1.0");
+        liba.provides = vec!["virtual-lib".to_string()];
+        repo.add_package(app);
+        repo.add_package(liba);
+        let mut libb = Package::new("libb", "1.0"); // too old for >=2.0
+        repo.add_package(libb.clone());
+        pacman.repositories.insert("extra".to_string(), repo);
+        // provide virtual-lib via installed package
+        let mut virt = Package::new("virtpkg", "1.0");
+        virt.provides = vec!["virtual-lib".to_string()];
+        pacman.database.add(virt).unwrap();
+
+        let missing = pacman.check_deps("app").unwrap();
+        assert_eq!(missing, vec!["libb>=2.0".to_string(), "ghost".to_string()]);
     }
 }
