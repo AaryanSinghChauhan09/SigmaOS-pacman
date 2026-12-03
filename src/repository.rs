@@ -2,9 +2,10 @@
 //!
 //! Package repository management
 
+use crate::package::Package;
 use anyhow::Result;
 use std::collections::HashMap;
-use crate::package::Package;
+use std::path::Path;
 
 /// Repository
 pub struct Repository {
@@ -26,60 +27,236 @@ impl Repository {
             last_sync: 0,
         })
     }
-    
+
     /// Sync repository
+    ///
+    /// If `url` is a local directory, loads pacman `desc` files directly.
+    /// Otherwise downloads `{url}/syncdb.tar.gz` (a tar of per-package
+    /// `desc` files, pacman sync-db layout) via curl and loads it.
     pub fn sync(&mut self) -> Result<()> {
-        // Simulate repository sync
-        // In real implementation, would download package database
+        let loaded = if self.url.starts_with("http://") || self.url.starts_with("https://") {
+            self.sync_remote()?
+        } else {
+            load_db_dir(Path::new(&self.url))?
+        };
+        self.packages = loaded;
         self.synced = true;
         self.last_sync = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_secs();
         Ok(())
     }
-    
+
+    /// Download and unpack the remote sync db tarball.
+    fn sync_remote(&self) -> Result<HashMap<String, Package>> {
+        let tmp = std::env::temp_dir().join(format!("sigmaos-sync-{}", self.name));
+        std::fs::create_dir_all(&tmp)?;
+        let tarball = tmp.join("syncdb.tar.gz");
+        let status = std::process::Command::new("curl")
+            .args(["-fL", "--retry", "2"])
+            .arg(format!("{}/syncdb.tar.gz", self.url.trim_end_matches('/')))
+            .arg("-o")
+            .arg(&tarball)
+            .status()?;
+        if !status.success() {
+            anyhow::bail!("failed to download sync db for repository {}", self.name);
+        }
+        let extract = tmp.join("db");
+        std::fs::create_dir_all(&extract)?;
+        let status = std::process::Command::new("tar")
+            .args(["-xzf"])
+            .arg(&tarball)
+            .arg("-C")
+            .arg(&extract)
+            .status()?;
+        if !status.success() {
+            anyhow::bail!("failed to extract sync db for repository {}", self.name);
+        }
+        let result = load_db_dir(&extract);
+        let _ = std::fs::remove_dir_all(&tmp);
+        result
+    }
+
     /// Get package
     pub fn get_package(&self, name: &str) -> Option<&Package> {
         self.packages.get(name)
     }
-    
+
     /// Add package
     pub fn add_package(&mut self, package: Package) {
         self.packages.insert(package.name.clone(), package);
     }
-    
+
     /// Remove package
     pub fn remove_package(&mut self, name: &str) -> Option<Package> {
         self.packages.remove(name)
     }
-    
+
     /// Search packages
     pub fn search(&self, query: &str) -> Result<Vec<Package>> {
         let query_lower = query.to_lowercase();
         let mut results = Vec::new();
-        
+
         for package in self.packages.values() {
-            if package.name.to_lowercase().contains(&query_lower) ||
-               package.description.to_lowercase().contains(&query_lower) {
+            if package.name.to_lowercase().contains(&query_lower)
+                || package.description.to_lowercase().contains(&query_lower)
+            {
                 results.push(package.clone());
             }
         }
-        
+
         Ok(results)
     }
-    
+
     /// List all packages
     pub fn list_packages(&self) -> Vec<&Package> {
         self.packages.values().collect()
     }
-    
+
     /// Check if repository is synced
     pub fn is_synced(&self) -> bool {
         self.synced
     }
-    
+
     /// Get last sync time
     pub fn get_last_sync(&self) -> u64 {
         self.last_sync
+    }
+}
+
+/// Load a pacman sync-db directory into a package map.
+///
+/// Handles both layouts: a flat directory of `desc` files, or the
+/// per-package subdirectory layout (`<pkg>/desc`).
+fn load_db_dir(dir: &Path) -> Result<HashMap<String, Package>> {
+    let mut out = HashMap::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let desc = if path.is_dir() {
+            path.join("desc")
+        } else if path.is_file() && path.file_name().map(|n| n == "desc").unwrap_or(false) {
+            path.clone()
+        } else {
+            continue;
+        };
+        if desc.is_file() {
+            if let Ok(text) = std::fs::read_to_string(&desc) {
+                if let Some(pkg) = parse_desc(&text) {
+                    out.insert(pkg.name.clone(), pkg);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Parse a pacman `desc` file into a [`Package`].
+///
+/// Returns `None` when `%NAME%` is absent. `%`-fields and list fields
+/// (`%DEPENDS%`, `%OPTDEPENDS%`, `%CONFLICTS%`, `%PROVIDES%`,
+/// `%REPLACES%`, `%LICENSE%`) follow the pacman db format.
+pub(crate) fn parse_desc(text: &str) -> Option<Package> {
+    let mut name = String::new();
+    let mut version = String::new();
+    let mut p = Package::new("", "");
+    let mut field: Option<String> = None;
+    let mut list: Option<&'static str> = None;
+    let mut in_list = false;
+
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('%') && t.ends_with('%') && t.len() > 2 {
+            field = Some(t[1..t.len() - 1].to_string());
+            list = match field.as_deref() {
+                Some("DEPENDS") => Some("depends"),
+                Some("OPTDEPENDS") => Some("optdepends"),
+                Some("CONFLICTS") => Some("conflicts"),
+                Some("PROVIDES") => Some("provides"),
+                Some("REPLACES") => Some("replaces"),
+                Some("LICENSE") => Some("license"),
+                _ => None,
+            };
+            in_list = list.is_some();
+            continue;
+        }
+        if in_list {
+            if t.is_empty() {
+                in_list = false;
+                list = None;
+                field = None;
+            } else {
+                match list {
+                    Some("depends") => p.depends.push(t.to_string()),
+                    Some("optdepends") => p.opt_depends.push(t.to_string()),
+                    Some("conflicts") => p.conflicts.push(t.to_string()),
+                    Some("provides") => p.provides.push(t.to_string()),
+                    Some("replaces") => p.replaces.push(t.to_string()),
+                    Some("license") => {
+                        if !p.license.is_empty() {
+                            p.license.push(' ');
+                        }
+                        p.license.push_str(t);
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+        }
+        match field.as_deref() {
+            Some("NAME") => name = t.to_string(),
+            Some("VERSION") => version = t.to_string(),
+            Some("ARCH") => p.arch = t.to_string(),
+            Some("DESC") => p.description = t.to_string(),
+            Some("URL") => p.url = t.to_string(),
+            Some("ISIZE") => p.installed_size = t.parse().unwrap_or(0),
+            Some("CSIZE") => p.size = t.parse().unwrap_or(0),
+            Some("BUILDDATE") => p.build_date = t.parse().unwrap_or(0),
+            _ => {}
+        }
+        field = None;
+    }
+
+    if name.is_empty() {
+        return None;
+    }
+    p.name = name;
+    p.version = version;
+    Some(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_desc() {
+        let desc = "%NAME%\nfoo\n%VERSION%\n1.0-1\n%ARCH%\nx86_64\n%DESC%\nFoo pkg\n%URL%\nhttps://x\n%LICENSE%\nMIT\n%DEPENDS%\nbar\nbaz\n%ISIZE%\n1024\n";
+        let p = parse_desc(desc).unwrap();
+        assert_eq!(p.name, "foo");
+        assert_eq!(p.version, "1.0-1");
+        assert_eq!(p.depends, vec!["bar", "baz"]);
+        assert_eq!(p.license, "MIT");
+        assert_eq!(p.installed_size, 1024);
+    }
+
+    #[test]
+    fn test_sync_local_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkgdir = dir.path().join("foo");
+        std::fs::create_dir_all(&pkgdir).unwrap();
+        std::fs::write(pkgdir.join("desc"), "%NAME%\nfoo\n%VERSION%\n1.0-1\n").unwrap();
+        let mut repo = Repository::new("local", dir.path().to_str().unwrap()).unwrap();
+        repo.sync().unwrap();
+        assert!(repo.is_synced());
+        assert!(repo.get_package("foo").is_some());
+        assert!(repo.get_last_sync() > 0);
+    }
+
+    #[test]
+    fn test_sync_missing_dir_errors() {
+        let mut repo = Repository::new("bad", "/nonexistent/sigmaos-db").unwrap();
+        assert!(repo.sync().is_err());
+        assert!(!repo.is_synced());
     }
 }

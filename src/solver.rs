@@ -49,7 +49,11 @@ pub fn parse_spec(spec: &str) -> DepSpec {
             };
         }
     }
-    DepSpec { name: spec.to_string(), op: None, version: None }
+    DepSpec {
+        name: spec.to_string(),
+        op: None,
+        version: None,
+    }
 }
 
 /// alpm-style version comparison: returns Ordering of a vs b.
@@ -99,11 +103,21 @@ fn cmp_segments(a: &str, b: &str) -> std::cmp::Ordering {
                 if x.is_ascii_digit() && y.is_ascii_digit() {
                     let mut na = String::new();
                     while let Some(&c) = ai.peek() {
-                        if c.is_ascii_digit() { na.push(c); ai.next(); } else { break; }
+                        if c.is_ascii_digit() {
+                            na.push(c);
+                            ai.next();
+                        } else {
+                            break;
+                        }
                     }
                     let mut nb = String::new();
                     while let Some(&c) = bi.peek() {
-                        if c.is_ascii_digit() { nb.push(c); bi.next(); } else { break; }
+                        if c.is_ascii_digit() {
+                            nb.push(c);
+                            bi.next();
+                        } else {
+                            break;
+                        }
                     }
                     let va: u64 = na.parse().unwrap_or(0);
                     let vb: u64 = nb.parse().unwrap_or(0);
@@ -214,7 +228,11 @@ mod tests {
     #[test]
     fn test_resolve_provides() {
         let pkgs = vec![
-            ("real-a".to_string(), "1.0".to_string(), vec!["libfoo.so=1".to_string()]),
+            (
+                "real-a".to_string(),
+                "1.0".to_string(),
+                vec!["libfoo.so=1".to_string()],
+            ),
             ("real-b".to_string(), "1.0".to_string(), vec![]),
         ];
         let spec = parse_spec("libfoo.so");

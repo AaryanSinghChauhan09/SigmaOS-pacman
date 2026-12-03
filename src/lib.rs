@@ -6,6 +6,18 @@
 
 #![forbid(unsafe_code)]
 
+pub mod aur;
+pub mod config;
+pub mod database;
+pub mod dependency;
+pub mod group;
+pub mod hook;
+pub mod package;
+pub mod pacman;
+pub mod repository;
+pub mod solver;
+pub mod transaction;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

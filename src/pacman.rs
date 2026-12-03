@@ -2,17 +2,17 @@
 //!
 //! Main package manager
 
+use crate::aur::AurHelper;
+use crate::config::PacmanConfig;
+use crate::database::PackageDatabase;
+use crate::group::PackageGroup;
+use crate::hook::Hook;
+use crate::package::Package;
+use crate::repository::Repository;
+use crate::transaction::Transaction;
 use anyhow::Result;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use crate::package::Package;
-use crate::repository::Repository;
-use crate::database::PackageDatabase;
-use crate::transaction::Transaction;
-use crate::config::PacmanConfig;
-use crate::hook::Hook;
-use crate::aur::AurHelper;
-use crate::group::PackageGroup;
 
 /// Pacman package manager
 pub struct Pacman {
@@ -38,32 +38,32 @@ impl Pacman {
             initialized: false,
         })
     }
-    
+
     /// Initialize pacman
     pub fn init(&mut self) -> Result<()> {
         // Load configuration
         self.config.load_default()?;
-        
+
         // Initialize database
         self.database.init()?;
-        
+
         self.initialized = true;
         Ok(())
     }
-    
+
     /// Add repository
     pub fn add_repo(&mut self, name: &str, url: &str) -> Result<()> {
         let repo = Repository::new(name, url)?;
         self.repositories.insert(name.to_string(), repo);
         Ok(())
     }
-    
+
     /// Remove repository
     pub fn remove_repo(&mut self, name: &str) -> Result<()> {
         self.repositories.remove(name);
         Ok(())
     }
-    
+
     /// Sync repositories
     pub fn sync(&mut self) -> Result<()> {
         for repo in self.repositories.values_mut() {
@@ -71,30 +71,30 @@ impl Pacman {
         }
         Ok(())
     }
-    
+
     /// Install package
     pub fn install(&mut self, package_name: &str) -> Result<()> {
         // Find package in repositories
         let package = self.find_package(package_name)?;
-        
+
         // Create transaction
         let transaction = Transaction::new_install(package.clone())?;
-        
+
         // Execute transaction
         self.execute_transaction(transaction)?;
-        
+
         // Execute hooks
         self.execute_hooks("post-install", package_name)?;
-        
+
         Ok(())
     }
-    
+
     /// Install package with dependencies
     pub fn install_with_deps(&mut self, package_name: &str) -> Result<()> {
         // Find package and dependencies
         let package = self.find_package(package_name)?;
         let deps = self.resolve_dependencies(&package)?;
-        
+
         // Create transaction
         let mut transaction = Transaction::new_install(package)?;
         for dep in deps {
@@ -103,24 +103,24 @@ impl Pacman {
                 repo: dep.repo.clone(),
             });
         }
-        
+
         // Execute transaction
         self.execute_transaction(transaction)?;
-        
+
         Ok(())
     }
-    
+
     /// Install package from AUR
     pub fn install_aur(&mut self, package_name: &str) -> Result<()> {
         // Build package from AUR
         let package = self.aur.build_package(package_name)?;
-        
+
         // Install package
         self.install_package(&package)?;
-        
+
         Ok(())
     }
-    
+
     /// Install package group
     pub fn install_group(&mut self, group_name: &str) -> Result<()> {
         let package_names: Vec<String> = match self.groups.get(group_name) {
@@ -132,44 +132,42 @@ impl Pacman {
         }
         Ok(())
     }
-    
+
     /// Remove package
     pub fn remove(&mut self, package_name: &str) -> Result<()> {
         // Find installed package
         let package = self.database.get_installed(package_name)?;
-        
+
         // Create transaction
         let transaction = Transaction::new_remove(package)?;
-        
+
         // Execute transaction
         self.execute_transaction(transaction)?;
-        
+
         // Execute hooks
         self.execute_hooks("post-remove", package_name)?;
-        
+
         Ok(())
     }
-    
+
     /// Remove package with dependencies
     pub fn remove_with_deps(&mut self, package_name: &str) -> Result<()> {
         // Find installed package and dependencies
         let package = self.database.get_installed(package_name)?;
         let deps = self.find_reverse_dependencies(package_name)?;
-        
+
         // Create transaction
         let mut transaction = Transaction::new_remove(package)?;
         for dep in deps {
-            transaction.add_operation(crate::transaction::Operation::Remove {
-                package: dep,
-            });
+            transaction.add_operation(crate::transaction::Operation::Remove { package: dep });
         }
-        
+
         // Execute transaction
         self.execute_transaction(transaction)?;
-        
+
         Ok(())
     }
-    
+
     /// Remove package group
     pub fn remove_group(&mut self, group_name: &str) -> Result<()> {
         let package_names: Vec<String> = match self.groups.get(group_name) {
@@ -181,144 +179,145 @@ impl Pacman {
         }
         Ok(())
     }
-    
+
     /// Update all packages
     pub fn update(&mut self) -> Result<()> {
         // Sync repositories first
         self.sync()?;
-        
+
         // Check for updates
         let updates = self.check_updates()?;
-        
+
         // Upgrade packages
         for update in updates {
             self.upgrade_package(&update.package, &update.from_version, &update.to_version)?;
         }
-        
+
         Ok(())
     }
-    
+
     /// Update specific package
     pub fn update_package(&mut self, package_name: &str) -> Result<()> {
         // Sync repositories
         self.sync()?;
-        
+
         // Check for update
         let update = self.check_package_update(package_name)?;
-        
+
         if let Some(update) = update {
             self.upgrade_package(&update.package, &update.from_version, &update.to_version)?;
         }
-        
+
         Ok(())
     }
-    
+
     /// Update package from AUR
     pub fn update_aur(&mut self, package_name: &str) -> Result<()> {
         // Update AUR package
         self.aur.update_package(package_name)?;
-        
+
         // Reinstall package
         self.install_aur(package_name)?;
-        
+
         Ok(())
     }
-    
+
     /// Upgrade all packages
     pub fn upgrade(&mut self) -> Result<()> {
         self.update()?;
         Ok(())
     }
-    
+
     /// Search packages
     pub fn search(&self, query: &str) -> Result<Vec<Package>> {
         let mut results = Vec::new();
-        
+
         // Search in repositories
         for repo in self.repositories.values() {
             let matches = repo.search(query)?;
             results.extend(matches);
         }
-        
+
         // Search in installed packages
         let installed_matches = self.database.search(query)?;
         results.extend(installed_matches);
-        
+
         // Search in AUR
         let aur_matches = self.aur.search(query)?;
         results.extend(aur_matches);
-        
+
         Ok(results)
     }
-    
+
     /// Search in repositories
     pub fn search_repo(&self, query: &str) -> Result<Vec<Package>> {
         let mut results = Vec::new();
-        
+
         for repo in self.repositories.values() {
             let matches = repo.search(query)?;
             results.extend(matches);
         }
-        
+
         Ok(results)
     }
-    
+
     /// Search in AUR
     pub fn search_aur(&self, query: &str) -> Result<Vec<Package>> {
         self.aur.search(query)
     }
-    
+
     /// Get package info
     pub fn info(&self, package_name: &str) -> Result<Package> {
         self.database.get(package_name)
     }
-    
+
     /// List installed packages
     pub fn list_installed(&self) -> Result<Vec<Package>> {
         self.database.list_installed()
     }
-    
+
     /// List package files
     pub fn list_files(&self, package_name: &str) -> Result<Vec<FileEntry>> {
         let package = self.database.get(package_name)?;
         Ok(package.files.clone())
     }
-    
+
     /// Set configuration option
     pub fn set_config(&mut self, key: &str, value: &str) -> Result<()> {
         self.config.set(key, value)?;
         Ok(())
     }
-    
+
     /// Get configuration option
     pub fn get_config(&self, key: &str) -> Result<String> {
         self.config.get(key)
     }
-    
+
     /// Load configuration file
     pub fn load_config(&mut self, path: &str) -> Result<()> {
         self.config.load(path)?;
         Ok(())
     }
-    
+
     /// Save configuration
     pub fn save_config(&self, path: &str) -> Result<()> {
         self.config.save(path)
     }
-    
+
     /// Add hook
     pub fn add_hook(&mut self, event: &str, package: &str, command: &str) -> Result<()> {
         let hook = Hook::new(event, package, command)?;
         self.hooks.push(hook);
         Ok(())
     }
-    
+
     /// Remove hook
     pub fn remove_hook(&mut self, event: &str, package: &str) -> Result<()> {
-        self.hooks.retain(|h| !(h.event == event && h.package == package));
+        self.hooks
+            .retain(|h| !(h.event == event && h.package == package));
         Ok(())
     }
-    
+
     /// Execute hooks
     pub fn execute_hooks(&self, event: &str, package: &str) -> Result<()> {
         for hook in &self.hooks {
@@ -328,7 +327,7 @@ impl Pacman {
         }
         Ok(())
     }
-    
+
     /// Find package in repositories
     fn find_package(&self, package_name: &str) -> Result<Package> {
         // Search in repositories
@@ -337,15 +336,15 @@ impl Pacman {
                 return Ok(package.clone());
             }
         }
-        
+
         // Search in AUR
         if let Some(package) = self.aur.get_package(package_name)? {
             return Ok(package.clone());
         }
-        
+
         Err(anyhow::anyhow!("Package not found: {}", package_name))
     }
-    
+
     /// Resolve dependencies using the ALPM-style solver: version
     /// constraints are checked via `vercmp`, and unsatisfied specs fall
     /// back to `provides` entries before giving up.
@@ -370,13 +369,18 @@ impl Pacman {
                     for prov in &inst.provides {
                         let ps = crate::solver::parse_spec(prov);
                         if ps.name == spec.name
-                            && crate::solver::satisfies(&spec, ps.version.as_deref().unwrap_or(&inst.version))
+                            && crate::solver::satisfies(
+                                &spec,
+                                ps.version.as_deref().unwrap_or(&inst.version),
+                            )
                         {
                             resolved = Some(inst.clone());
                             break;
                         }
                     }
-                    if resolved.is_some() { break; }
+                    if resolved.is_some() {
+                        break;
+                    }
                 }
             }
 
@@ -389,40 +393,38 @@ impl Pacman {
 
         Ok(deps)
     }
-    
+
     /// Find reverse dependencies
     fn find_reverse_dependencies(&self, package_name: &str) -> Result<Vec<String>> {
         let mut deps = Vec::new();
-        
+
         for installed in self.database.list_installed()? {
             if installed.depends.contains(&package_name.to_string()) {
                 deps.push(installed.name);
             }
         }
-        
+
         Ok(deps)
     }
-    
+
     /// Check for updates
     fn check_updates(&self) -> Result<Vec<PackageUpdate>> {
         let mut updates = Vec::new();
-        
+
         for installed in self.database.list_installed()? {
-            if let Ok(update) = self.check_package_update(&installed.name) {
-                if let Some(update) = update {
-                    updates.push(update);
-                }
+            if let Ok(Some(update)) = self.check_package_update(&installed.name) {
+                updates.push(update);
             }
         }
-        
+
         Ok(updates)
     }
-    
+
     /// Check package update
     fn check_package_update(&self, package_name: &str) -> Result<Option<PackageUpdate>> {
         // Find installed package
         let installed = self.database.get_installed(package_name)?;
-        
+
         // Find latest version in repositories
         if let Ok(latest) = self.find_package(package_name) {
             if latest.version != installed.version {
@@ -433,15 +435,15 @@ impl Pacman {
                 }));
             }
         }
-        
+
         Ok(None)
     }
-    
+
     /// Execute transaction
     fn execute_transaction(&mut self, transaction: Transaction) -> Result<()> {
         for operation in transaction.operations {
             match operation {
-                crate::transaction::Operation::Install { package, repo } => {
+                crate::transaction::Operation::Install { package, repo: _ } => {
                     if let Ok(pkg) = self.find_package(&package) {
                         self.install_package(&pkg)?;
                     }
@@ -454,25 +456,31 @@ impl Pacman {
                 }
             }
         }
-        
+
+        self.database.save()?;
         Ok(())
     }
-    
+
     /// Install package
     fn install_package(&mut self, package: &Package) -> Result<()> {
         self.database.add(package.clone())?;
         Ok(())
     }
-    
+
     /// Upgrade package
-    fn upgrade_package(&mut self, package_name: &str, from_version: &str, to_version: &str) -> Result<()> {
+    fn upgrade_package(
+        &mut self,
+        package_name: &str,
+        _from_version: &str,
+        _to_version: &str,
+    ) -> Result<()> {
         // Remove old version
         self.database.remove(package_name)?;
-        
+
         // Install new version
         let package = self.find_package(package_name)?;
         self.install_package(&package)?;
-        
+
         Ok(())
     }
 }

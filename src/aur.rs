@@ -5,12 +5,12 @@
 //! `build_package` runs `makepkg` inside the clone, and metadata is
 //! persisted as JSON under `cache_dir`.
 
+use crate::package::Package;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use crate::package::Package;
 
 /// AUR git base URL (mirror; override with SIGMAOS_AUR_GIT_URL).
 const DEFAULT_AUR_GIT: &str = "https://aur.mirror.sigmaos.org";
@@ -87,8 +87,8 @@ impl AurHelper {
 
     /// AUR git URL for a package name.
     fn git_url(&self, name: &str) -> String {
-        let base = std::env::var("SIGMAOS_AUR_GIT_URL")
-            .unwrap_or_else(|_| DEFAULT_AUR_GIT.to_string());
+        let base =
+            std::env::var("SIGMAOS_AUR_GIT_URL").unwrap_or_else(|_| DEFAULT_AUR_GIT.to_string());
         format!("{base}/{name}.git")
     }
 
@@ -170,7 +170,11 @@ impl AurHelper {
                     || p.description.to_lowercase().contains(&query_lower)
             })
             .collect();
-        results.sort_by(|a, b| b.popularity.partial_cmp(&a.popularity).unwrap_or(std::cmp::Ordering::Equal));
+        results.sort_by(|a, b| {
+            b.popularity
+                .partial_cmp(&a.popularity)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         Ok(results
             .into_iter()
             .map(|p| Package::new(&p.name, &p.version))
@@ -211,7 +215,11 @@ impl AurHelper {
     /// Get popular packages
     pub fn get_popular(&self, limit: usize) -> Vec<&AurPackage> {
         let mut packages: Vec<&AurPackage> = self.packages.values().collect();
-        packages.sort_by(|a, b| b.popularity.partial_cmp(&a.popularity).unwrap_or(std::cmp::Ordering::Equal));
+        packages.sort_by(|a, b| {
+            b.popularity
+                .partial_cmp(&a.popularity)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         packages.truncate(limit);
         packages
     }

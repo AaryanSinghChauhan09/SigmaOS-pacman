@@ -20,7 +20,7 @@ impl Hook {
             command: command.to_string(),
         })
     }
-    
+
     /// Execute hook
     ///
     /// Runs the hook command via `sh -c`, matching pacman's hook
@@ -44,7 +44,7 @@ impl Hook {
             )
         }
     }
-    
+
     /// Check if hook matches event and package
     pub fn matches(&self, event: &str, package: &str) -> bool {
         self.event == event && (self.package == package || self.package == "*")

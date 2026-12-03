@@ -2,7 +2,6 @@
 //!
 //! Package data structure
 
-use std::path::PathBuf;
 use crate::pacman::FileEntry;
 
 /// Package
@@ -61,23 +60,23 @@ impl Package {
             build_date: 0,
         }
     }
-    
+
     /// Check if package is installed
     pub fn is_installed(&self) -> bool {
         // Would check database
         false
     }
-    
+
     /// Get package dependencies
     pub fn dependencies(&self) -> &[String] {
         &self.depends
     }
-    
+
     /// Get package conflicts
     pub fn conflicts(&self) -> &[String] {
         &self.conflicts
     }
-    
+
     /// Get package provides
     pub fn provides(&self) -> &[String] {
         &self.provides
