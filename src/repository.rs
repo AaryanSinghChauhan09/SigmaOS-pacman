@@ -2,6 +2,7 @@
 //!
 //! Package repository management
 
+use crate::group::PackageGroup;
 use crate::package::Package;
 use crate::pacman::FileEntry;
 use anyhow::Result;
@@ -17,6 +18,8 @@ pub struct Repository {
     /// when the primary url fails (pacman mirror failover).
     pub mirrors: Vec<String>,
     pub packages: HashMap<String, Package>,
+    /// Package groups from the repo's `groups` db file (pacman -Sg).
+    pub groups: HashMap<String, PackageGroup>,
     pub synced: bool,
     pub last_sync: u64,
 }
@@ -29,6 +32,7 @@ impl Repository {
             url: url.to_string(),
             mirrors: Vec::new(),
             packages: HashMap::new(),
+            groups: HashMap::new(),
             synced: false,
             last_sync: 0,
         })
@@ -60,12 +64,13 @@ impl Repository {
                 Err(e) => last_err = Some(e),
             }
         }
-        let mut loaded = loaded.ok_or_else(|| {
+        let (mut loaded, groups) = loaded.ok_or_else(|| {
             last_err.unwrap_or_else(|| anyhow::anyhow!("repository {} has no servers", self.name))
         })?;
         for pkg in loaded.values_mut() {
             pkg.repo = self.name.clone();
         }
+        self.groups = groups;
         self.packages = loaded;
         self.synced = true;
         self.last_sync = std::time::SystemTime::now()
@@ -75,11 +80,14 @@ impl Repository {
     }
 
     /// Sync a single server url (primary or mirror).
-    fn sync_url(&self, url: &str) -> Result<HashMap<String, Package>> {
+    fn sync_url(
+        &self,
+        url: &str,
+    ) -> Result<(HashMap<String, Package>, HashMap<String, PackageGroup>)> {
         if url.starts_with("http://") || url.starts_with("https://") {
             self.sync_remote_url(url)
         } else {
-            load_db_dir(Path::new(url))
+            load_repo_dir(Path::new(url))
         }
     }
 
@@ -119,9 +127,12 @@ impl Repository {
     }
 
     /// Download and unpack the remote sync db tarball.
-    fn sync_remote_url(&self, url: &str) -> Result<HashMap<String, Package>> {
+    fn sync_remote_url(
+        &self,
+        url: &str,
+    ) -> Result<(HashMap<String, Package>, HashMap<String, PackageGroup>)> {
         let (tmp, extract) = self.fetch_db_tarball(url, "syncdb.tar.gz")?;
-        let result = load_db_dir(&extract);
+        let result = load_repo_dir(&extract);
         let _ = std::fs::remove_dir_all(&tmp);
         result
     }
@@ -214,11 +225,12 @@ impl Repository {
     }
 }
 
-/// Load a pacman sync-db directory into a package map.
+/// Load a pacman sync-db directory into packages and groups.
 ///
 /// Handles both layouts: a flat directory of `desc` files, or the
-/// per-package subdirectory layout (`<pkg>/desc`).
-fn load_db_dir(dir: &Path) -> Result<HashMap<String, Package>> {
+/// per-package subdirectory layout (`<pkg>/desc`), plus a top-level
+/// `groups` file (pacman -Sg data).
+fn load_repo_dir(dir: &Path) -> Result<(HashMap<String, Package>, HashMap<String, PackageGroup>)> {
     // A repository directory may contain a pacman `repo.db.tar.gz`
     // (or `repo.db`) archive instead of loose desc dirs — the layout
     // produced by repo-add/repo-remove and served by real mirrors.
@@ -243,15 +255,25 @@ fn load_db_dir(dir: &Path) -> Result<HashMap<String, Package>> {
                 let _ = std::fs::remove_dir_all(&tmp);
                 anyhow::bail!("failed to extract {}", db.display());
             }
-            let result = load_db_dir(&tmp);
+            let res = load_repo_dir(&tmp);
             let _ = std::fs::remove_dir_all(&tmp);
-            return result;
+            // A loose `groups` file next to the db archive still
+            // applies — merge entries the archive doesn't define.
+            return merge_loose_groups(res?, dir);
         }
     }
     let mut out = HashMap::new();
+    let mut groups = HashMap::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
+        // Top-level `groups` file carries package-group definitions.
+        if path.is_file() && path.file_name().map(|n| n == "groups").unwrap_or(false) {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                groups = parse_groups_db(&text);
+            }
+            continue;
+        }
         let desc = if path.is_dir() {
             path.join("desc")
         } else if path.is_file() && path.file_name().map(|n| n == "desc").unwrap_or(false) {
@@ -267,7 +289,75 @@ fn load_db_dir(dir: &Path) -> Result<HashMap<String, Package>> {
             }
         }
     }
-    Ok(out)
+    Ok((out, groups))
+}
+
+/// Merge a loose `groups` file sitting next to a `repo.db*` archive
+/// into an already-loaded `(packages, groups)` pair. Archive-defined
+/// groups win; loose entries only fill gaps.
+fn merge_loose_groups(
+    mut res: (HashMap<String, Package>, HashMap<String, PackageGroup>),
+    dir: &Path,
+) -> Result<(HashMap<String, Package>, HashMap<String, PackageGroup>)> {
+    let loose = dir.join("groups");
+    if loose.is_file() {
+        if let Ok(text) = std::fs::read_to_string(&loose) {
+            for (name, g) in parse_groups_db(&text) {
+                res.1.entry(name).or_insert(g);
+            }
+        }
+    }
+    Ok(res)
+}
+
+/// Parse a pacman sync-db `groups` file.
+///
+/// Format: repeated `%GROUP%` blocks — the group name follows the
+/// marker, `%DESCRIPTION%` introduces the description, and
+/// `%PACKAGES%` introduces the member package list which runs until
+/// the next `%`-field or end of file.
+fn parse_groups_db(text: &str) -> HashMap<String, PackageGroup> {
+    #[derive(PartialEq)]
+    enum Section {
+        None,
+        Name,
+        Desc,
+        Packages,
+    }
+    let mut groups = HashMap::new();
+    let mut section = Section::None;
+    let mut cur: Option<PackageGroup> = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        match line {
+            "%GROUP%" => {
+                if let Some(g) = cur.take() {
+                    groups.insert(g.name.clone(), g);
+                }
+                cur = Some(PackageGroup::new("", ""));
+                section = Section::Name;
+            }
+            "%DESCRIPTION%" => section = Section::Desc,
+            "%PACKAGES%" => section = Section::Packages,
+            _ if line.starts_with('%') => section = Section::None,
+            "" => {}
+            _ => {
+                let Some(g) = cur.as_mut() else { continue };
+                match section {
+                    Section::Name => g.name = line.to_string(),
+                    Section::Desc => g.description = line.to_string(),
+                    Section::Packages => g.packages.push(line.to_string()),
+                    Section::None => {}
+                }
+            }
+        }
+    }
+    if let Some(g) = cur.take() {
+        if !g.name.is_empty() {
+            groups.insert(g.name.clone(), g);
+        }
+    }
+    groups
 }
 
 /// Load a pacman files-db directory into a `pkgname → files` map.
@@ -487,5 +577,21 @@ mod tests {
         assert_eq!(pkg.files.len(), 1);
         assert_eq!(pkg.files[0].path, PathBuf::from("usr/bin/foo"));
         assert_eq!(pkg.repo, "local");
+    }
+
+    #[test]
+    fn groups_file_parses_into_repo_groups() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("groups"),
+            "%GROUP%\nbase\n%DESCRIPTION%\nBase packages\n%PACKAGES%\nfilesystem\nlinux\n%GROUP%\nfoo\n%PACKAGES%\nbar\n",
+        )
+        .unwrap();
+        let mut repo = Repository::new("core", dir.path().to_str().unwrap()).unwrap();
+        repo.sync().unwrap();
+        let base = repo.groups.get("base").unwrap();
+        assert_eq!(base.description, "Base packages");
+        assert_eq!(base.packages, vec!["filesystem", "linux"]);
+        assert_eq!(repo.groups["foo"].packages, vec!["bar"]);
     }
 }

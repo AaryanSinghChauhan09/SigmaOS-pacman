@@ -43,6 +43,8 @@ fn usage() -> ! {
     eprintln!("  explicit              List explicitly installed packages (-Qe)");
     eprintln!("  deps                  List dependency-installed packages (-Qd)");
     eprintln!("  orphans               List orphaned dependencies (-Qtd)");
+    eprintln!("  groups                List repo package groups (-Sg)");
+    eprintln!("  group <name>          Show group members");
     eprintln!("  reason <pkg> <install|depend>   Set install reason (pacman -D)");
     eprintln!("  check <pkg|dep>...    Check dependency satisfiability (pacman -T)");
     eprintln!("  verify [pkg]          Verify installed file integrity (-Qk)");
@@ -218,6 +220,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             for (repo, pkg) in owners {
                 println!("{} {}", repo, pkg);
+            }
+        }
+        "groups" => {
+            // pacman -Sg: list package groups from synced repos.
+            pm.sync()?;
+            let mut names: Vec<&String> = pm.groups.keys().collect();
+            names.sort();
+            for name in names {
+                let g = &pm.groups[name];
+                if g.description.is_empty() {
+                    println!("{}", g.name);
+                } else {
+                    println!("{}: {}", g.name, g.description);
+                }
+            }
+        }
+        "group" => {
+            // pacman -Sg <name>: show group members.
+            need_args(&args, 3, "group");
+            pm.sync()?;
+            let g = pm
+                .groups
+                .get(&args[2])
+                .ok_or_else(|| format!("Group not found: {}", args[2]))?;
+            println!("{}: {}", g.name, g.description);
+            for pkg in &g.packages {
+                println!("    {}", pkg);
             }
         }
         "foreign" => {

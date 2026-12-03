@@ -69,6 +69,13 @@ impl Pacman {
         for repo in self.repositories.values_mut() {
             repo.sync()?;
         }
+        // Merge per-repo group definitions for -Sg/-Qg/IgnoreGroup.
+        self.groups.clear();
+        for repo in self.repositories.values() {
+            for (name, group) in &repo.groups {
+                self.groups.insert(name.clone(), group.clone());
+            }
+        }
         Ok(())
     }
 
