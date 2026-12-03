@@ -116,6 +116,31 @@ impl Pacman {
         Ok(())
     }
 
+    /// Whether the repo version of `name` is newer than what is
+    /// installed (`pacman -S --needed` check). Returns `true` when the
+    /// package is not installed or the repo version compares greater.
+    pub fn needs_upgrade(&self, name: &str) -> Result<bool> {
+        let repo_pkg = self.find_package(name)?;
+        match self.database.get(name) {
+            Ok(installed) => Ok(crate::solver::vercmp(&repo_pkg.version, &installed.version)
+                == std::cmp::Ordering::Greater),
+            Err(_) => Ok(true),
+        }
+    }
+
+    /// Install package with dependencies, skipping it when the installed
+    /// version already satisfies the repo version (`--needed`).
+    ///
+    /// Returns `true` when an install transaction ran, `false` when the
+    /// package was skipped as up-to-date.
+    pub fn install_with_deps_needed(&mut self, package_name: &str) -> Result<bool> {
+        if !self.needs_upgrade(package_name)? {
+            return Ok(false);
+        }
+        self.install_with_deps(package_name)?;
+        Ok(true)
+    }
+
     /// Install package from AUR
     pub fn install_aur(&mut self, package_name: &str) -> Result<()> {
         // Build package from AUR
@@ -1327,6 +1352,26 @@ mod tests {
         assert!(!pacman.database.is_installed("app"));
         assert!(!pacman.database.is_installed("liba"));
         assert!(!pacman.database.is_installed("libb"));
+    }
+
+    #[test]
+    fn needs_upgrade_compares_repo_and_installed() {
+        let mut pacman = Pacman::new().unwrap();
+        let mut repo = Repository::new("extra", "file:///extra").unwrap();
+        repo.add_package(Package::new("app", "2.0"));
+        pacman.repositories.insert("extra".to_string(), repo);
+
+        // Not installed → needs upgrade.
+        assert!(pacman.needs_upgrade("app").unwrap());
+
+        // Same version installed → skip.
+        pacman.database.add(Package::new("app", "2.0")).unwrap();
+        assert!(!pacman.needs_upgrade("app").unwrap());
+
+        // Older installed → upgrade.
+        pacman.database.remove("app").unwrap();
+        pacman.database.add(Package::new("app", "1.0")).unwrap();
+        assert!(pacman.needs_upgrade("app").unwrap());
     }
 
     #[test]

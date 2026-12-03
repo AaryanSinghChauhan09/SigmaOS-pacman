@@ -28,7 +28,7 @@ fn usage() -> ! {
     eprintln!("Commands:");
     eprintln!("  sync                  Sync all repository databases");
     eprintln!("  syncfiles             Sync files databases (pacman -Fy)");
-    eprintln!("  install <pkg>...      Install packages with dependencies");
+    eprintln!("  install [--needed] <pkg>...   Install packages with dependencies");
     eprintln!("  remove <pkg>...       Remove packages");
     eprintln!("  removedeps <pkg>...   Remove packages and unneeded deps (pacman -Rs)");
     eprintln!("  update                Sync and upgrade all packages");
@@ -89,17 +89,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "install" => {
             need_args(&args, 3, "install");
+            let needed = args.iter().any(|a| a == "--needed");
+            let pkgs: Vec<&String> = args[2..].iter().filter(|a| *a != "--needed").collect();
+            if pkgs.is_empty() {
+                eprintln!("Usage: sigmaos-pacman install [--needed] <pkg>...");
+                process::exit(1);
+            }
             // Ensure repo dbs are fresh before resolving repo packages.
             if !pm.repositories.is_empty() {
                 pm.sync()?;
             }
-            for name in &args[2..] {
+            for name in &pkgs {
                 let path = PathBuf::from(name);
                 if sigmaos_pacman::pkgfile::is_package_archive(&path) {
                     // pacman -U: install from a local package archive.
                     println!("Installing {}", name);
                     let pkg = pm.install_local(&path)?;
                     println!("Installed {} {}", pkg.name, pkg.version);
+                } else if needed {
+                    if pm.install_with_deps_needed(name)? {
+                        println!("Installed {}", name);
+                    } else {
+                        println!("{} is up to date -- skipping", name);
+                    }
                 } else {
                     println!("Installing {}", name);
                     pm.install_with_deps(name)?;
