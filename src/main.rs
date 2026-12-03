@@ -51,6 +51,7 @@ fn usage() -> ! {
     eprintln!("  clean [all]           Remove cached package archives (-Sc/-Scc)");
     eprintln!("  pkgfile [--files] <archive>   Inspect a .pkg.tar.* file (pacman -W)");
     eprintln!("  installed <pkg>       Check if a package is installed (pacman -Q)");
+    eprintln!("  qi <pkg>              Installed package info, pacman -Qi format");
     process::exit(1);
 }
 
@@ -445,6 +446,56 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 process::exit(1);
             }
+        }
+        // pacman -Qi: installed-package info in pacman field format.
+        "qi" => {
+            need_args(&args, 3, "qi");
+            let p = pm.database.get(&args[2])?;
+            let req = pm.required_by(&args[2]).unwrap_or_default();
+            println!("Name            : {}", p.name);
+            println!("Version         : {}", p.version);
+            println!("Description     : {}", p.description);
+            println!("Architecture    : {}", p.arch);
+            println!("URL             : {}", p.url);
+            println!("Licenses        : {}", p.license);
+            println!(
+                "Depends On      : {}",
+                if p.depends.is_empty() {
+                    "None".into()
+                } else {
+                    p.depends.join(" ")
+                }
+            );
+            println!(
+                "Optional Deps   : {}",
+                if p.opt_depends.is_empty() {
+                    "None".into()
+                } else {
+                    p.opt_depends.join(" ")
+                }
+            );
+            println!(
+                "Required By     : {}",
+                if req.is_empty() {
+                    "None".into()
+                } else {
+                    req.join(" ")
+                }
+            );
+            println!("Optional For    : None");
+            println!(
+                "Installed Size  : {:.2} MiB",
+                p.installed_size as f64 / 1_048_576.0
+            );
+            println!("Packager        : SigmaOS");
+            println!("Build Date      : {}", p.build_date);
+            println!(
+                "Install Reason  : {}",
+                match p.install_reason {
+                    InstallReason::Install => "Explicitly installed",
+                    InstallReason::Depend => "Installed as a dependency for another package",
+                }
+            );
         }
         // pacman -W: query a package archive file directly
         "pkgfile" => {
