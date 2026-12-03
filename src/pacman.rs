@@ -986,7 +986,9 @@ impl Pacman {
                 }
                 crate::transaction::Operation::Remove { package } => {
                     if let Ok(pkg) = self.database.get_installed(&package) {
+                        self.run_pkg_script(&pkg.scripts, "pre_remove", &pkg)?;
                         self.remove_payload(&pkg)?;
+                        self.run_pkg_script(&pkg.scripts, "post_remove", &pkg)?;
                     }
                     self.database.remove(&package)?;
                 }
@@ -1006,6 +1008,20 @@ impl Pacman {
     /// `None` means a repo/AUR package whose archive is downloaded
     /// from the owning repository's servers.
     fn install_package(&mut self, package: &Package, archive: Option<&Path>) -> Result<()> {
+        self.install_package_phase(package, archive, false)
+    }
+
+    /// Install/upgrade a package, running `.INSTALL` script hooks.
+    ///
+    /// `upgrade` selects pre/post_upgrade hooks instead of
+    /// pre/post_install (pacman runs upgrade hooks when replacing an
+    /// existing installation).
+    fn install_package_phase(
+        &mut self,
+        package: &Package,
+        archive: Option<&Path>,
+        upgrade: bool,
+    ) -> Result<()> {
         let mut pkg = package.clone();
         if self.download_only {
             self.database.add(pkg)?;
@@ -1016,13 +1032,83 @@ impl Pacman {
             None => self.download_package(&pkg),
         };
         if let Some(ap) = archive_path {
-            let entries = crate::pkgfile::extract_package(&ap, &self.root)?;
+            let (entries, scripts) = crate::pkgfile::extract_package(&ap, &self.root)?;
             pkg.files = entries;
             if pkg.installed_size == 0 {
                 pkg.installed_size = pkg.files.iter().map(|f| f.size).sum();
             }
+            // `.INSTALL` hooks run with the payload already staged
+            // (extract_package writes files first); pre_* hooks still
+            // execute before the localdb commit, matching pacman's
+            // failure semantics closely enough for script hooks that
+            // prepare the system (users, dirs) rather than inspect
+            // freshly-copied files.
+            let (pre, post) = if upgrade {
+                ("pre_upgrade", "post_upgrade")
+            } else {
+                ("pre_install", "post_install")
+            };
+            self.run_pkg_script(&scripts, pre, &pkg)?;
+            self.run_pkg_script(&scripts, post, &pkg)?;
         }
         self.database.add(pkg)?;
+        Ok(())
+    }
+
+    /// Execute a `.INSTALL` script hook (`pre_install`, `post_remove`,
+    /// …) extracted from a package archive. The function body runs in
+    /// a bash subprocess with pacman's `PKG*` environment variables
+    /// and `self.root` as working directory.
+    fn run_pkg_script(
+        &self,
+        scripts: &crate::package::PackageScripts,
+        phase: &str,
+        pkg: &Package,
+    ) -> Result<()> {
+        let (func, body) = match phase {
+            "pre_install" => ("pre_install", &scripts.pre_install),
+            "post_install" => ("post_install", &scripts.post_install),
+            "pre_remove" => ("pre_remove", &scripts.pre_remove),
+            "post_remove" => ("post_remove", &scripts.post_remove),
+            "pre_upgrade" => ("pre_upgrade", &scripts.pre_upgrade),
+            "post_upgrade" => ("post_upgrade", &scripts.post_upgrade),
+            _ => return Ok(()),
+        };
+        let Some(body) = body else { return Ok(()) };
+        let tmp = std::env::temp_dir().join(format!(
+            "sigmaos-install-{}-{}-{}.sh",
+            pkg.name,
+            std::process::id(),
+            phase
+        ));
+        std::fs::write(
+            &tmp,
+            format!(
+                "{}() {{
+{}
+}}
+",
+                func, body
+            ),
+        )?;
+        let status = Command::new("bash")
+            .arg("-c")
+            .arg(format!("source \"$1\" && {func}"))
+            .arg("sigmaos-pacman")
+            .arg(&tmp)
+            .current_dir(&self.root)
+            .env("PKGNAME", &pkg.name)
+            .env(
+                "PKGVER",
+                pkg.version.split('-').next().unwrap_or(&pkg.version),
+            )
+            .env("PKGREL", pkg.version.rsplit('-').next().unwrap_or("1"))
+            .env("PKGARCH", &pkg.arch)
+            .status()?;
+        let _ = std::fs::remove_file(&tmp);
+        if !status.success() {
+            anyhow::bail!("{} script failed for {}", phase, pkg.name);
+        }
         Ok(())
     }
 
@@ -1105,9 +1191,9 @@ impl Pacman {
         }
         self.database.remove(package_name)?;
 
-        // Install new version
+        // Install new version (upgrade hooks when scripts exist)
         let package = self.find_package(package_name)?;
-        self.install_package(&package, None)?;
+        self.install_package_phase(&package, None, true)?;
 
         Ok(())
     }
@@ -1482,6 +1568,56 @@ mod tests {
             .success();
         assert!(ok);
         archive
+    }
+
+    fn write_test_archive_with_install(
+        dir: &std::path::Path,
+        name: &str,
+        install_script: &str,
+    ) -> std::path::PathBuf {
+        let src = dir.join("src2");
+        std::fs::create_dir_all(src.join("usr/bin")).unwrap();
+        std::fs::write(
+            src.join(".PKGINFO"),
+            format!(
+                "pkgname = {}\npkgver = 1.0-1\npkgdesc = T\nurl = https://x\n\
+                 arch = x86_64\nsize = 1\nlicense = MIT\n",
+                name
+            ),
+        )
+        .unwrap();
+        std::fs::write(src.join(".INSTALL"), install_script).unwrap();
+        std::fs::write(src.join("usr/bin/tool"), "bin").unwrap();
+        let archive = dir.join(format!("{}-1.0-1-x86_64.pkg.tar.gz", name));
+        let ok = std::process::Command::new("tar")
+            .args(["-czf"])
+            .arg(&archive)
+            .arg("-C")
+            .arg(&src)
+            .arg(".")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        archive
+    }
+
+    #[test]
+    fn install_local_runs_install_scripts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = write_test_archive_with_install(
+            tmp.path(),
+            "scriptpkg",
+            "post_install() {\n    echo ran-$PKGNAME > hook-marker\n}\n",
+        );
+        let mut pacman = Pacman::new().unwrap();
+        pacman.database =
+            crate::database::PackageDatabase::with_path(tmp.path().join("local")).unwrap();
+        pacman.root = tmp.path().join("root");
+        pacman.install_local(&archive).unwrap();
+        let marker = pacman.root.join("hook-marker");
+        assert!(marker.is_file(), "post_install hook should have run");
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), "ran-scriptpkg\n");
     }
 
     #[test]

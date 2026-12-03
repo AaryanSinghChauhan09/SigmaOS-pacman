@@ -125,21 +125,31 @@ fn extract_function(script: &str, name: &str) -> Option<String> {
                 if let Some(pos) = line.find('{') {
                     let rest = &line[pos + 1..];
                     depth = 1 + rest.matches('}').count() as i32 - rest.matches('{').count() as i32;
+                    if depth <= 0 {
+                        // One-line function: keep text before the
+                        // closing brace.
+                        let keep = rest.split('}').next().unwrap_or("");
+                        return Some(keep.trim().to_string());
+                    }
                     body.push_str(rest);
                     body.push('\n');
-                    if depth <= 0 {
-                        return Some(body.trim().to_string());
-                    }
                 }
             }
             continue;
         }
         depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
-        body.push_str(line);
-        body.push('\n');
         if depth <= 0 {
+            // The closing brace is on this line — keep only the text
+            // before it so the body stays brace-balanced.
+            let keep = line.split('}').next().unwrap_or("");
+            if !keep.trim().is_empty() {
+                body.push_str(keep);
+                body.push('\n');
+            }
             return Some(body.trim().to_string());
         }
+        body.push_str(line);
+        body.push('\n');
     }
     if in_fn && !body.trim().is_empty() {
         Some(body.trim().to_string())
@@ -249,8 +259,12 @@ pub fn load_package_archive(archive: &Path) -> Result<Package> {
 /// Metadata members (`.PKGINFO`, `.INSTALL`, `.MTREE`, `*.sig`, …) are
 /// skipped; every other member is copied under `dest_root` with its
 /// recorded mode. Paths containing `..` are rejected. Returns the
-/// installed [`FileEntry`] list (real sizes and modes).
-pub fn extract_package(archive: &Path, dest_root: &Path) -> Result<Vec<FileEntry>> {
+/// installed [`FileEntry`] list (real sizes and modes) plus the
+/// package's `.INSTALL` script hooks.
+pub fn extract_package(
+    archive: &Path,
+    dest_root: &Path,
+) -> Result<(Vec<FileEntry>, crate::package::PackageScripts)> {
     let tmp = tempfile::tempdir()?;
     let tar_path = tmp.path().join("pkg.tar");
     decompress(archive, &tar_path)?;
@@ -267,6 +281,9 @@ pub fn extract_package(archive: &Path, dest_root: &Path) -> Result<Vec<FileEntry
         anyhow::bail!("failed to extract {}", archive.display());
     }
 
+    let scripts = fs::read_to_string(staging.join(".INSTALL"))
+        .map(|t| parse_install_script(&t))
+        .unwrap_or_default();
     let entries = collect_files(&staging)?;
     for entry in &entries {
         let rel = entry
@@ -295,7 +312,7 @@ pub fn extract_package(archive: &Path, dest_root: &Path) -> Result<Vec<FileEntry
             fs::set_permissions(&dst, fs::Permissions::from_mode(entry.mode))?;
         }
     }
-    Ok(entries)
+    Ok((entries, scripts))
 }
 
 #[cfg(test)]
