@@ -99,6 +99,9 @@ impl Pacman {
         // Create transaction
         let transaction = Transaction::new_install(package.clone())?;
 
+        // Execute transaction-level hooks
+        self.execute_hooks("pre-install", package_name)?;
+
         // Execute transaction
         self.execute_transaction(transaction)?;
 
@@ -248,6 +251,9 @@ impl Pacman {
 
         // Create transaction
         let transaction = Transaction::new_remove(package)?;
+
+        // Execute transaction-level hooks
+        self.execute_hooks("pre-remove", package_name)?;
 
         // Execute transaction
         self.execute_transaction(transaction)?;
@@ -724,6 +730,15 @@ impl Pacman {
         Ok(())
     }
 
+    /// Load `*.hook` files from a pacman hooks directory
+    /// (`/etc/pacman.d/hooks` upstream layout).
+    pub fn load_hooks(&mut self, dir: &std::path::Path) -> Result<usize> {
+        let hooks = crate::hook::load_hook_dir(dir)?;
+        let n = hooks.len();
+        self.hooks.extend(hooks);
+        Ok(n)
+    }
+
     /// Execute hooks
     pub fn execute_hooks(&self, event: &str, package: &str) -> Result<()> {
         for hook in &self.hooks {
@@ -977,6 +992,9 @@ impl Pacman {
 
     /// Execute transaction
     fn execute_transaction(&mut self, transaction: Transaction) -> Result<()> {
+        // pacman runs PreTransaction/PostTransaction hooks around the
+        // whole operation, in addition to per-package script hooks.
+        self.execute_hooks("pre-transaction", "*")?;
         for operation in transaction.operations {
             match operation {
                 crate::transaction::Operation::Install { package, repo: _ } => {
@@ -999,6 +1017,7 @@ impl Pacman {
         }
 
         self.database.save()?;
+        self.execute_hooks("post-transaction", "*")?;
         Ok(())
     }
 

@@ -81,6 +81,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // Load pacman hook files when present.
+    for dir in ["/etc/sigmaos/pacman.d/hooks", "/etc/pacman.d/hooks"] {
+        let hook_dir = std::path::Path::new(dir);
+        if hook_dir.is_dir() {
+            match pm.load_hooks(hook_dir) {
+                Ok(n) if n > 0 => eprintln!("Loaded {} hooks from {}", n, dir),
+                Ok(_) => {}
+                Err(e) => eprintln!("warning: failed to load hooks from {}: {}", dir, e),
+            }
+        }
+    }
+
     match args[1].as_str() {
         "sync" => {
             pm.sync()?;
