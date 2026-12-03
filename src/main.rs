@@ -207,10 +207,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("Updated");
         }
         "search" => {
-            need_args(&args, 3, "search");
+            // search [--print <fmt>] <query>
+            let mut print_fmt: Option<String> = None;
+            let mut query: Option<String> = None;
+            let mut i = 2;
+            while i < args.len() {
+                if args[i] == "--print" {
+                    i += 1;
+                    print_fmt = Some(args.get(i).ok_or("search: --print needs a format")?.clone());
+                } else {
+                    query = Some(args[i].clone());
+                }
+                i += 1;
+            }
+            let query = query.ok_or("search: missing query")?;
             pm.sync()?;
-            for p in pm.search(&args[2])? {
-                println!("{}", fmt_pkg(&p));
+            for p in pm.search(&query)? {
+                match &print_fmt {
+                    Some(fmt) => println!("{}", printfmt::format_package(&p, fmt)),
+                    None => println!("{}", fmt_pkg(&p)),
+                }
             }
         }
         "info" => {
@@ -247,10 +263,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         "list" => {
-            let q = args.get(2).map(|s| s.as_str());
+            // list [--print <fmt>] [filter]
+            let mut print_fmt: Option<String> = None;
+            let mut filter: Option<String> = None;
+            let mut i = 2;
+            while i < args.len() {
+                if args[i] == "--print" {
+                    i += 1;
+                    print_fmt = Some(args.get(i).ok_or("list: --print needs a format")?.clone());
+                } else {
+                    filter = Some(args[i].clone());
+                }
+                i += 1;
+            }
             for p in pm.list_installed()? {
-                if q.is_none_or(|q| p.name.contains(q)) {
-                    println!("{} {}", p.name, p.version);
+                if filter.as_deref().is_none_or(|q| p.name.contains(q)) {
+                    match &print_fmt {
+                        Some(fmt) => println!("{}", printfmt::format_package(&p, fmt)),
+                        None => println!("{} {}", p.name, p.version),
+                    }
                 }
             }
         }
