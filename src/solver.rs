@@ -88,8 +88,13 @@ fn cmp_segments(a: &str, b: &str) -> std::cmp::Ordering {
     loop {
         match (ai.peek().copied(), bi.peek().copied()) {
             (None, None) => return Ordering::Equal,
+            // '~' sorts before everything, including end-of-string.
+            (None, Some('~')) => return Ordering::Greater,
+            (Some('~'), None) => return Ordering::Less,
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
+            (Some('~'), Some(_)) => return Ordering::Less,
+            (Some(_), Some('~')) => return Ordering::Greater,
             (Some(x), Some(y)) => {
                 if x.is_ascii_digit() && y.is_ascii_digit() {
                     let mut na = String::new();
@@ -187,6 +192,7 @@ mod tests {
         assert_eq!(vercmp("1.10", "1.9"), std::cmp::Ordering::Greater);
         assert_eq!(vercmp("2:1.0-1", "1:9.9-9"), std::cmp::Ordering::Greater); // epoch wins
         assert_eq!(vercmp("1.0-2", "1.0-10"), std::cmp::Ordering::Less);
+        assert_eq!(vercmp("1.0~rc1-1", "1.0-1"), std::cmp::Ordering::Less); // tilde pre-release
     }
 
     #[test]
