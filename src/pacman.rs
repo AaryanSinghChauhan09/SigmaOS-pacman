@@ -1099,7 +1099,10 @@ impl Pacman {
         _from_version: &str,
         _to_version: &str,
     ) -> Result<()> {
-        // Remove old version
+        // Remove old version's payload files, then its db entry.
+        if let Ok(old) = self.database.get_installed(package_name) {
+            self.remove_payload(&old)?;
+        }
         self.database.remove(package_name)?;
 
         // Install new version
