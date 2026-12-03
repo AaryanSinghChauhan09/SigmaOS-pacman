@@ -118,7 +118,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 pm.sync()?;
             }
             for name in &targets {
-                let path = PathBuf::from(name);
+                let path = PathBuf::from(name.as_str());
+                // pacman -S <group>: a target matching a repo group
+                // installs all its member packages.
+                if !sigmaos_pacman::pkgfile::is_package_archive(&path)
+                    && pm.groups.contains_key(name.as_str())
+                {
+                    println!("Installing group {}", name);
+                    pm.install_group(name)?;
+                    continue;
+                }
                 if sigmaos_pacman::pkgfile::is_package_archive(&path) {
                     // pacman -U: install from a local package archive.
                     println!("Installing {}", name);
