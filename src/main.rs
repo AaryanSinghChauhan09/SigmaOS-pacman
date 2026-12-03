@@ -67,7 +67,8 @@ fn fmt_pkg(p: &Package) -> String {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = std::env::args().collect();
+    // pacman accepts `--` as end-of-options; drop it everywhere.
+    let args: Vec<String> = std::env::args().filter(|a| a != "--").collect();
     if args.len() < 2 {
         usage();
     }
