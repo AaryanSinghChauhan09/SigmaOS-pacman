@@ -30,6 +30,7 @@ fn usage() -> ! {
     eprintln!("  syncfiles             Sync files databases (pacman -Fy)");
     eprintln!("  install <pkg>...      Install packages with dependencies");
     eprintln!("  remove <pkg>...       Remove packages");
+    eprintln!("  removedeps <pkg>...   Remove packages and unneeded deps (pacman -Rs)");
     eprintln!("  update                Sync and upgrade all packages");
     eprintln!("  checkupdates          List pending updates without installing");
     eprintln!("  search <query>        Search repositories and installed packages");
@@ -110,6 +111,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             for name in &args[2..] {
                 pm.remove(name)?;
                 println!("Removed {}", name);
+            }
+        }
+        "removedeps" => {
+            need_args(&args, 3, "removedeps");
+            for name in &args[2..] {
+                pm.remove_with_deps(name)?;
+                println!("Removed {} and unneeded dependencies", name);
             }
         }
         "checkupdates" => {

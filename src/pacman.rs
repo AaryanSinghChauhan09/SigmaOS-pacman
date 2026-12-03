@@ -214,21 +214,52 @@ impl Pacman {
         Ok(())
     }
 
-    /// Remove package with dependencies
+    /// Remove package with its now-unneeded dependencies (`pacman -Rs`).
+    ///
+    /// Removes the target, then repeatedly drops dependency-closure
+    /// members that are orphaned (installed as deps and no longer
+    /// required by any explicit package). Packages marked as explicit
+    /// installs are never removed.
     pub fn remove_with_deps(&mut self, package_name: &str) -> Result<()> {
-        // Find installed package and dependencies
         let package = self.database.get_installed(package_name)?;
-        let deps = self.find_reverse_dependencies(package_name)?;
 
-        // Create transaction
-        let mut transaction = Transaction::new_remove(package)?;
-        for dep in deps {
-            transaction.add_operation(crate::transaction::Operation::Remove { package: dep });
+        // Dependency closure of the target among installed packages.
+        let installed = self.database.list_installed()?;
+        let mut closure: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut stack: Vec<String> = package.depends.clone();
+        while let Some(spec_str) = stack.pop() {
+            let spec = crate::solver::parse_spec(&spec_str);
+            if let Some(dep) = crate::solver::resolve_name(
+                &spec,
+                &installed,
+                |p| p.name.as_str(),
+                |p| p.provides.as_slice(),
+                |p| p.version.as_str(),
+            ) {
+                if closure.insert(dep.name.clone()) {
+                    stack.extend(dep.depends.iter().cloned());
+                }
+            }
         }
 
-        // Execute transaction
-        self.execute_transaction(transaction)?;
+        self.remove(package_name)?;
 
+        // Drop closure members that became orphaned; repeat because each
+        // removal can orphan further members of the closure.
+        loop {
+            let orphans = self.orphaned_packages()?;
+            let doomed: Vec<String> = orphans
+                .into_iter()
+                .filter(|p| closure.contains(&p.name))
+                .map(|p| p.name)
+                .collect();
+            if doomed.is_empty() {
+                break;
+            }
+            for name in doomed {
+                self.remove(&name)?;
+            }
+        }
         Ok(())
     }
 
@@ -738,19 +769,6 @@ impl Pacman {
         Ok(deps)
     }
 
-    /// Find reverse dependencies
-    fn find_reverse_dependencies(&self, package_name: &str) -> Result<Vec<String>> {
-        let mut deps = Vec::new();
-
-        for installed in self.database.list_installed()? {
-            if installed.depends.contains(&package_name.to_string()) {
-                deps.push(installed.name);
-            }
-        }
-
-        Ok(deps)
-    }
-
     /// Check for updates
     ///
     /// Compares installed packages against synced repositories without
@@ -1211,6 +1229,41 @@ mod tests {
         pacman.install_local(&archive).unwrap();
         assert!(pacman.database.is_installed("appkg"));
         assert!(pacman.database.is_installed("libdep"));
+    }
+
+    #[test]
+    fn remove_with_deps_drops_orphaned_deps_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut pacman = Pacman::new().unwrap();
+        pacman.database =
+            crate::database::PackageDatabase::with_path(tmp.path().join("local")).unwrap();
+
+        // app (explicit) -> liba (dep) -> libb (dep); keep (explicit) -> liba too.
+        let mut app = Package::new("app", "1.0");
+        app.depends = vec!["liba".to_string()];
+        let mut liba = Package::new("liba", "1.0");
+        liba.depends = vec!["libb".to_string()];
+        liba.install_reason = crate::package::InstallReason::Depend;
+        let mut libb = Package::new("libb", "1.0");
+        libb.install_reason = crate::package::InstallReason::Depend;
+        let mut keep = Package::new("keep", "1.0");
+        keep.depends = vec!["liba".to_string()];
+        pacman.database.add(app).unwrap();
+        pacman.database.add(liba).unwrap();
+        pacman.database.add(libb).unwrap();
+        pacman.database.add(keep).unwrap();
+
+        // Removing keep must NOT remove liba/libb — still needed by app.
+        pacman.remove_with_deps("keep").unwrap();
+        assert!(!pacman.database.is_installed("keep"));
+        assert!(pacman.database.is_installed("liba"));
+        assert!(pacman.database.is_installed("libb"));
+
+        // Removing app orphans liba+libb (nothing explicit needs them).
+        pacman.remove_with_deps("app").unwrap();
+        assert!(!pacman.database.is_installed("app"));
+        assert!(!pacman.database.is_installed("liba"));
+        assert!(!pacman.database.is_installed("libb"));
     }
 
     #[test]
