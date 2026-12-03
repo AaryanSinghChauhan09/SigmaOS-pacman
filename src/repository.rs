@@ -100,16 +100,24 @@ impl Repository {
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp)?;
         let tarball = tmp.join(file);
-        let url = format!("{}/{}", url.trim_end_matches('/'), file);
+        let file_url = format!("{}/{}", url.trim_end_matches('/'), file);
         let status = Command::new("curl")
             .args(["-fL", "--retry", "2"])
-            .arg(&url)
+            .arg(&file_url)
             .arg("-o")
             .arg(&tarball)
             .status()?;
         if !status.success() {
             let _ = std::fs::remove_dir_all(&tmp);
             anyhow::bail!("failed to download {} for repository {}", file, self.name);
+        }
+        // Verify the detached signature when the repo publishes one and a
+        // keyring is available (pacman SigLevel parity). A present-but-bad
+        // signature is a hard failure (triggers mirror failover); a
+        // missing .sig or missing keyring only warns. SIGMAOS_PACMAN_NOSIG=1
+        // disables verification entirely.
+        if std::env::var_os("SIGMAOS_PACMAN_NOSIG").is_none() {
+            verify_db_signature(url, &tarball, file, &self.name)?;
         }
         let extract = tmp.join("db");
         std::fs::create_dir_all(&extract)?;
@@ -223,6 +231,73 @@ impl Repository {
     pub fn get_last_sync(&self) -> u64 {
         self.last_sync
     }
+}
+
+/// Candidate GPG home dirs for repo db signature verification, in order.
+fn gnupg_homes() -> Vec<PathBuf> {
+    let mut homes = Vec::new();
+    if let Some(h) = std::env::var_os("SIGMAOS_PACMAN_GNUPGHOME") {
+        homes.push(PathBuf::from(h));
+    }
+    homes.push(PathBuf::from("/etc/sigmaos/pacman.d/gnupg"));
+    homes.push(PathBuf::from("/etc/pacman.d/gnupg"));
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        homes.push(PathBuf::from(xdg).join("sigmaos/pacman.d/gnupg"));
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        homes.push(PathBuf::from(home).join(".local/share/sigmaos/pacman.d/gnupg"));
+    }
+    homes
+}
+
+/// Download `{base}/{file}.sig` and verify `tarball` against it with gpg.
+///
+/// - No `.sig` published or no keyring → warn and allow (unsigned repos
+///   like local mirrors remain usable).
+/// - `.sig` present but verification fails → hard error so the caller's
+///   mirror failover tries the next server.
+fn verify_db_signature(base_url: &str, tarball: &Path, file: &str, repo: &str) -> Result<()> {
+    let sig_url = format!("{}/{}.sig", base_url.trim_end_matches('/'), file);
+    let sig_tmp = tarball.with_file_name(format!("{file}.sig"));
+    let fetched = Command::new("curl")
+        .args(["-fsSL", "--max-time", "15", &sig_url, "-o"])
+        .arg(&sig_tmp)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !fetched || !sig_tmp.is_file() {
+        let _ = std::fs::remove_file(&sig_tmp);
+        eprintln!(
+            "warning: repository {}: no signature for {} (unsigned db)",
+            repo, file
+        );
+        return Ok(());
+    }
+    let gnupg = gnupg_homes().into_iter().find(|h| h.is_dir());
+    let Some(gnupg) = gnupg else {
+        eprintln!(
+            "warning: repository {}: {}.sig present but no pacman keyring found — skipping verification",
+            repo, file
+        );
+        let _ = std::fs::remove_file(&sig_tmp);
+        return Ok(());
+    };
+    let status = Command::new("gpg")
+        .arg("--homedir")
+        .arg(gnupg.to_str().unwrap_or(""))
+        .args(["--batch", "--verify"])
+        .arg(&sig_tmp)
+        .arg(tarball)
+        .status()?;
+    let _ = std::fs::remove_file(&sig_tmp);
+    if !status.success() {
+        anyhow::bail!(
+            "repository {}: signature verification failed for {}",
+            repo,
+            file
+        );
+    }
+    Ok(())
 }
 
 /// Load a pacman sync-db directory into packages and groups.
