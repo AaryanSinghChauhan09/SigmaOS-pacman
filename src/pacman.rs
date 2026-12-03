@@ -769,10 +769,25 @@ impl Pacman {
                 section = line[1..line.len() - 1].trim().to_string();
                 continue;
             }
-            if section.is_empty() || section == "options" {
+            if section.is_empty() {
                 continue;
             }
             if let Some((k, v)) = line.split_once('=') {
+                let key = k.trim();
+                // [options] upgrade-policy lists feed config.settings so
+                // check_updates can honor IgnorePkg/HoldPkg/IgnoreGroup.
+                if section == "options" {
+                    let canon = match key.to_ascii_lowercase().as_str() {
+                        "ignorepkg" => Some("IgnorePkg"),
+                        "holdpkg" => Some("HoldPkg"),
+                        "ignoregroup" => Some("IgnoreGroup"),
+                        _ => None,
+                    };
+                    if let Some(c) = canon {
+                        let _ = self.config.set(c, v.trim());
+                    }
+                    continue;
+                }
                 if k.trim().eq_ignore_ascii_case("server") {
                     let url = v.trim();
                     // file:// URLs address local db dirs — strip the scheme
@@ -857,14 +872,56 @@ impl Pacman {
         Ok(deps)
     }
 
+    /// Glob match: trailing `*` is a prefix match, otherwise exact.
+    fn glob_match(pat: &str, s: &str) -> bool {
+        match pat.strip_suffix('*') {
+            Some(prefix) => s.starts_with(prefix),
+            None => s == pat,
+        }
+    }
+
+    /// Whether `name` is blocked from automatic upgrades by pacman.conf
+    /// `IgnorePkg`, `HoldPkg`, or `IgnoreGroup` (glob `*` supported).
+    pub fn upgrade_blocked(&self, name: &str) -> bool {
+        let pkg_list = |key: &str| -> bool {
+            let Ok(list) = self.config.get(key) else {
+                return false;
+            };
+            list.split(|c: char| c.is_whitespace() || c == ',')
+                .filter(|t| !t.is_empty())
+                .any(|pat| Self::glob_match(pat, name))
+        };
+        if pkg_list("IgnorePkg") || pkg_list("HoldPkg") {
+            return true;
+        }
+        // IgnoreGroup matches group names; block members of ignored groups.
+        if let Ok(list) = self.config.get("IgnoreGroup") {
+            for pat in list
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .filter(|t| !t.is_empty())
+            {
+                for (gname, group) in &self.groups {
+                    if Self::glob_match(pat, gname) && group.packages.iter().any(|p| p == name) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// Check for updates
     ///
     /// Compares installed packages against synced repositories without
-    /// modifying anything (`checkupdates` equivalent).
+    /// modifying anything (`checkupdates` equivalent). Packages blocked
+    /// by `IgnorePkg`/`HoldPkg`/`IgnoreGroup` are skipped.
     pub fn check_updates(&self) -> Result<Vec<PackageUpdate>> {
         let mut updates = Vec::new();
 
         for installed in self.database.list_installed()? {
+            if self.upgrade_blocked(&installed.name) {
+                continue;
+            }
             if let Ok(Some(update)) = self.check_package_update(&installed.name) {
                 updates.push(update);
             }
@@ -1352,6 +1409,24 @@ mod tests {
         assert!(!pacman.database.is_installed("app"));
         assert!(!pacman.database.is_installed("liba"));
         assert!(!pacman.database.is_installed("libb"));
+    }
+
+    #[test]
+    fn upgrade_blocked_honors_ignore_lists() {
+        let mut pacman = Pacman::new().unwrap();
+        pacman.config.set("IgnorePkg", "linux-firmware").unwrap();
+        pacman.config.set("HoldPkg", "kernel-*").unwrap();
+        assert!(pacman.upgrade_blocked("linux-firmware"));
+        assert!(pacman.upgrade_blocked("kernel-zen"));
+        assert!(!pacman.upgrade_blocked("bash"));
+
+        // IgnoreGroup matches group membership.
+        pacman.config.set("IgnoreGroup", "base").unwrap();
+        let mut g = crate::group::PackageGroup::new("base", "Base system");
+        g.packages.push("syslinux".to_string());
+        pacman.groups.insert("base".to_string(), g);
+        assert!(pacman.upgrade_blocked("syslinux"));
+        assert!(!pacman.upgrade_blocked("other"));
     }
 
     #[test]
