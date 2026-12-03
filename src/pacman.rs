@@ -369,6 +369,58 @@ impl Pacman {
             .collect())
     }
 
+    /// Find orphaned dependencies (`pacman -Qtdq` equivalent).
+    ///
+    /// An orphan is an installed package whose install reason is
+    /// `Depend` and which is not reachable — directly or transitively —
+    /// from any explicitly-installed package's dependency graph.
+    pub fn orphaned_packages(&self) -> Result<Vec<Package>> {
+        let installed = self.database.list_installed()?;
+
+        // Resolve a dep spec to an installed package (name or provides).
+        let resolve = |spec_str: &str| -> Option<Package> {
+            let spec = crate::solver::parse_spec(spec_str);
+            crate::solver::resolve_name(
+                &spec,
+                &installed,
+                |p| p.name.as_str(),
+                |p| p.provides.as_slice(),
+                |p| p.version.as_str(),
+            )
+            .cloned()
+        };
+
+        // BFS from explicit packages through depends edges.
+        let mut needed: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut queue: Vec<String> = installed
+            .iter()
+            .filter(|p| p.install_reason == crate::package::InstallReason::Install)
+            .map(|p| p.name.clone())
+            .collect();
+        while let Some(name) = queue.pop() {
+            if !needed.insert(name.clone()) {
+                continue;
+            }
+            if let Some(pkg) = installed.iter().find(|p| p.name == name) {
+                for dep in &pkg.depends {
+                    if let Some(d) = resolve(dep) {
+                        if !needed.contains(&d.name) {
+                            queue.push(d.name.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(installed
+            .into_iter()
+            .filter(|p| {
+                p.install_reason == crate::package::InstallReason::Depend
+                    && !needed.contains(&p.name)
+            })
+            .collect())
+    }
+
     /// Verify installed files of a package (`pacman -Qk` equivalent).
     ///
     /// Checks that every file recorded in the localdb exists on disk.
@@ -811,7 +863,7 @@ mod tests {
         liba.provides = vec!["virtual-lib".to_string()];
         repo.add_package(app);
         repo.add_package(liba);
-        let mut libb = Package::new("libb", "1.0"); // too old for >=2.0
+        let libb = Package::new("libb", "1.0"); // too old for >=2.0
         repo.add_package(libb.clone());
         pacman.repositories.insert("extra".to_string(), repo);
         // provide virtual-lib via installed package
@@ -821,5 +873,47 @@ mod tests {
 
         let missing = pacman.check_deps("app").unwrap();
         assert_eq!(missing, vec!["libb>=2.0".to_string(), "ghost".to_string()]);
+    }
+
+    #[test]
+    fn orphaned_packages_finds_unneeded_deps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut pacman = Pacman::new().unwrap();
+        pacman.database =
+            crate::database::PackageDatabase::with_path(tmp.path().join("local")).unwrap();
+
+        // app (explicit) -> liba -> libb ; orphan dep not needed
+        let mut app = Package::new("app", "1.0");
+        app.depends = vec!["liba".to_string()];
+        let mut liba = Package::new("liba", "1.0");
+        liba.depends = vec!["libb".to_string()];
+        liba.install_reason = crate::package::InstallReason::Depend;
+        let mut libb = Package::new("libb", "1.0");
+        libb.install_reason = crate::package::InstallReason::Depend;
+        let mut orphan = Package::new("orphan", "1.0");
+        orphan.install_reason = crate::package::InstallReason::Depend;
+
+        for p in [app, liba, libb, orphan] {
+            pacman.database.add(p).unwrap();
+        }
+
+        let orphans = pacman.orphaned_packages().unwrap();
+        assert_eq!(orphans.len(), 1);
+        assert_eq!(orphans[0].name, "orphan");
+    }
+
+    #[test]
+    fn orphaned_packages_empty_when_all_needed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut pacman = Pacman::new().unwrap();
+        pacman.database =
+            crate::database::PackageDatabase::with_path(tmp.path().join("local")).unwrap();
+        let mut app = Package::new("app", "1.0");
+        app.depends = vec!["lib".to_string()];
+        let mut lib = Package::new("lib", "1.0");
+        lib.install_reason = crate::package::InstallReason::Depend;
+        pacman.database.add(app).unwrap();
+        pacman.database.add(lib).unwrap();
+        assert!(pacman.orphaned_packages().unwrap().is_empty());
     }
 }
