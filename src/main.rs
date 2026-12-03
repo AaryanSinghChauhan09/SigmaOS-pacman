@@ -1,93 +1,244 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use sigmaos_pacman::PacmanManager;
+//! sigmaos-pacman — SigmaOS package manager CLI.
+//!
+//! Uses the native [`Pacman`] engine (localdb + sync dbs + solver).
+//! Repositories are loaded from `$SIGMAOS_PACMAN_CONF`,
+//! `/etc/sigmaos/pacman.conf`, or `/etc/pacman.conf` when present.
+
+use sigmaos_pacman::package::{InstallReason, Package};
+use sigmaos_pacman::pacman::{FileIssue, Pacman};
 use std::path::PathBuf;
 use std::process;
 
-fn state_path() -> PathBuf {
-    dirs::state_dir()
-        .map(|p| p.join("sigmaos/pacman.json"))
-        .unwrap_or_else(|| PathBuf::from("/var/lib/sigmaos/pacman.json"))
+fn conf_path() -> PathBuf {
+    std::env::var_os("SIGMAOS_PACMAN_CONF")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let sigmaos = PathBuf::from("/etc/sigmaos/pacman.conf");
+            if sigmaos.exists() {
+                sigmaos
+            } else {
+                PathBuf::from("/etc/pacman.conf")
+            }
+        })
+}
+
+fn usage() -> ! {
+    eprintln!("Usage: sigmaos-pacman <command> [args]");
+    eprintln!("Commands:");
+    eprintln!("  sync                  Sync all repository databases");
+    eprintln!("  syncfiles             Sync files databases (pacman -Fy)");
+    eprintln!("  install <pkg>...      Install packages with dependencies");
+    eprintln!("  remove <pkg>...       Remove packages");
+    eprintln!("  update                Sync and upgrade all packages");
+    eprintln!("  search <query>        Search repositories and installed packages");
+    eprintln!("  info <pkg>            Show package details");
+    eprintln!("  list [query]          List installed packages");
+    eprintln!("  files <pkg>           List files owned by an installed package");
+    eprintln!("  owns <path>           Find packages owning a file (pacman -F)");
+    eprintln!("  foreign               List packages not from any repository");
+    eprintln!("  explicit              List explicitly installed packages (-Qe)");
+    eprintln!("  deps                  List dependency-installed packages (-Qd)");
+    eprintln!("  orphans               List orphaned dependencies (-Qtd)");
+    eprintln!("  reason <pkg> <install|depend>   Set install reason (pacman -D)");
+    eprintln!("  verify [pkg]          Verify installed file integrity (-Qk)");
+    process::exit(1);
+}
+
+fn need_args(args: &[String], n: usize, cmd: &str) {
+    if args.len() < n {
+        eprintln!("Usage: sigmaos-pacman {} <args>", cmd);
+        process::exit(1);
+    }
+}
+
+fn fmt_pkg(p: &Package) -> String {
+    format!("{} {} ({})", p.name, p.version, p.repo)
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
-        eprintln!("Usage: {} <command> [args]", args[0]);
-        eprintln!("Commands: install, remove, search, update, sync, info, list, files, foreign, native, clean");
-        process::exit(1);
+        usage();
     }
 
-    let mut mgr = PacmanManager::new(state_path())?;
+    let mut pm = Pacman::new()?;
+    pm.init()?;
+
+    // Load repositories from pacman.conf when available.
+    let conf = conf_path();
+    if conf.exists() {
+        let n = pm.load_repos(conf.to_str().unwrap_or("/etc/pacman.conf"))?;
+        if n > 0 {
+            eprintln!("Loaded {} repositories from {}", n, conf.display());
+        }
+    }
 
     match args[1].as_str() {
+        "sync" => {
+            pm.sync()?;
+            println!("Synced");
+        }
+        "syncfiles" => {
+            pm.sync_files()?;
+            println!("Files databases synced");
+        }
         "install" => {
-            if args.len() < 3 {
-                eprintln!("Usage: {} install <package>...", args[0]);
-                process::exit(1);
+            need_args(&args, 3, "install");
+            // Ensure repo dbs are fresh before resolving.
+            pm.sync()?;
+            for name in &args[2..] {
+                println!("Installing {}", name);
+                pm.install_with_deps(name)?;
             }
-            let pkgs: Vec<String> = args[2..].to_vec();
-            println!("Installing: {}", pkgs.join(" "));
-            mgr.install(&pkgs)?;
-            mgr.save()?;
             println!("Installed");
         }
         "remove" => {
-            if args.len() < 3 {
-                eprintln!("Usage: {} remove <package>...", args[0]);
-                process::exit(1);
+            need_args(&args, 3, "remove");
+            for name in &args[2..] {
+                pm.remove(name)?;
+                println!("Removed {}", name);
             }
-            let pkgs: Vec<String> = args[2..].to_vec();
-            mgr.remove(&pkgs)?;
-            mgr.save()?;
-            println!("Removed");
-        }
-        "search" => {
-            if args.len() < 3 {
-                eprintln!("Usage: {} search <query>", args[0]);
-                process::exit(1);
-            }
-            print!("{}", mgr.search(&args[2])?);
         }
         "update" => {
-            mgr.update()?;
+            pm.update()?;
             println!("Updated");
         }
-        "sync" => {
-            mgr.sync()?;
-            println!("Synced");
+        "search" => {
+            need_args(&args, 3, "search");
+            pm.sync()?;
+            for p in pm.search(&args[2])? {
+                println!("{}", fmt_pkg(&p));
+            }
         }
         "info" => {
-            if args.len() < 3 {
-                eprintln!("Usage: {} info <package>", args[0]);
-                process::exit(1);
+            need_args(&args, 3, "info");
+            // pacman -Si reads the sync dbs; sync first when repos exist.
+            if !pm.repositories.is_empty() {
+                pm.sync()?;
             }
-            print!("{}", mgr.info(&args[2])?);
+            let p = pm.info(&args[2])?;
+            println!("Name        : {}", p.name);
+            println!("Version     : {}", p.version);
+            println!("Repo        : {}", p.repo);
+            println!("Arch        : {}", p.arch);
+            println!("Description : {}", p.description);
+            println!("URL         : {}", p.url);
+            println!("License     : {}", p.license);
+            println!("Depends     : {}", p.depends.join(" "));
+            println!("Size        : {}", p.size);
         }
         "list" => {
             let q = args.get(2).map(|s| s.as_str());
-            print!("{}", mgr.list(q)?);
+            for p in pm.list_installed()? {
+                if q.is_none_or(|q| p.name.contains(q)) {
+                    println!("{} {}", p.name, p.version);
+                }
+            }
         }
         "files" => {
-            if args.len() < 3 {
-                eprintln!("Usage: {} files <package>", args[0]);
+            need_args(&args, 3, "files");
+            for f in pm.list_files(&args[2])? {
+                println!("{}", f.path.display());
+            }
+        }
+        "owns" => {
+            need_args(&args, 3, "owns");
+            // pacman -F requires fresh sync + files dbs.
+            pm.sync()?;
+            pm.sync_files()?;
+            let owners = pm.find_file_owners(&args[2])?;
+            if owners.is_empty() {
+                eprintln!("No package owns {}", args[2]);
                 process::exit(1);
             }
-            print!("{}", mgr.files(&args[2])?);
+            for (repo, pkg) in owners {
+                println!("{} {}", repo, pkg);
+            }
         }
         "foreign" => {
-            print!("{}", mgr.foreign()?);
+            // Installed packages with no matching repo package.
+            let repo_names: std::collections::HashSet<String> = pm
+                .repositories
+                .values()
+                .flat_map(|r| r.packages.keys().cloned())
+                .collect();
+            for p in pm.list_installed()? {
+                if !repo_names.contains(&p.name) {
+                    println!("{} {}", p.name, p.version);
+                }
+            }
         }
-        "native" => {
-            print!("{}", mgr.native()?);
+        "explicit" => {
+            for p in pm.list_explicit()? {
+                println!("{} {}", p.name, p.version);
+            }
         }
-        "clean" => {
-            mgr.clean()?;
-            println!("Cleaned");
+        "deps" => {
+            for p in pm.list_deps()? {
+                println!("{} {}", p.name, p.version);
+            }
         }
-        _ => {
-            eprintln!("Unknown command: {}", args[1]);
-            process::exit(1);
+        "orphans" => {
+            let orphans = pm.orphaned_packages()?;
+            if orphans.is_empty() {
+                println!("No orphaned packages");
+            } else {
+                for p in orphans {
+                    println!("{} {}", p.name, p.version);
+                }
+            }
         }
+        "reason" => {
+            need_args(&args, 4, "reason");
+            let reason = match args[3].as_str() {
+                "install" | "explicit" => InstallReason::Install,
+                "depend" | "deps" => InstallReason::Depend,
+                other => {
+                    eprintln!("reason must be 'install' or 'depend', got '{}'", other);
+                    process::exit(1);
+                }
+            };
+            pm.set_install_reason(&args[2], reason)?;
+            println!("{} marked as {}", args[2], args[3]);
+        }
+        "verify" => {
+            if args.len() >= 3 {
+                let issues = pm.verify_package_files(&args[2])?;
+                print_issues(&args[2], &issues);
+            } else {
+                let report = pm.verify_all_files()?;
+                let mut total = 0;
+                for (pkg, issues) in &report {
+                    if !issues.is_empty() {
+                        print_issues(pkg, issues);
+                        total += issues.len();
+                    }
+                }
+                if total == 0 {
+                    println!("All files verified");
+                } else {
+                    eprintln!("{} issue(s) found", total);
+                    process::exit(1);
+                }
+            }
+        }
+        _ => usage(),
     }
     Ok(())
+}
+
+fn print_issues(pkg: &str, issues: &[FileIssue]) {
+    if issues.is_empty() {
+        println!("{}: OK", pkg);
+        return;
+    }
+    for i in issues {
+        match i {
+            FileIssue::Missing(path) => println!("{}: missing {}", pkg, path.display()),
+            FileIssue::SizeMismatch { path, .. } => {
+                println!("{}: size mismatch {}", pkg, path.display())
+            }
+        }
+    }
 }

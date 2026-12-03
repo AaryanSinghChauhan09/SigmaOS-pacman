@@ -3,9 +3,11 @@
 //! Package repository management
 
 use crate::package::Package;
+use crate::pacman::FileEntry;
 use anyhow::Result;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// Repository
 pub struct Repository {
@@ -34,11 +36,14 @@ impl Repository {
     /// Otherwise downloads `{url}/syncdb.tar.gz` (a tar of per-package
     /// `desc` files, pacman sync-db layout) via curl and loads it.
     pub fn sync(&mut self) -> Result<()> {
-        let loaded = if self.url.starts_with("http://") || self.url.starts_with("https://") {
+        let mut loaded = if self.url.starts_with("http://") || self.url.starts_with("https://") {
             self.sync_remote()?
         } else {
             load_db_dir(Path::new(&self.url))?
         };
+        for pkg in loaded.values_mut() {
+            pkg.repo = self.name.clone();
+        }
         self.packages = loaded;
         self.synced = true;
         self.last_sync = std::time::SystemTime::now()
@@ -47,34 +52,69 @@ impl Repository {
         Ok(())
     }
 
-    /// Download and unpack the remote sync db tarball.
-    fn sync_remote(&self) -> Result<HashMap<String, Package>> {
-        let tmp = std::env::temp_dir().join(format!("sigmaos-sync-{}", self.name));
+    /// Download `{url}/<file>` and extract it into a temp dir.
+    ///
+    /// Returns `(temp_root, extract_dir)`; caller removes `temp_root`.
+    fn fetch_db_tarball(&self, file: &str) -> Result<(PathBuf, PathBuf)> {
+        let tmp =
+            std::env::temp_dir().join(format!("sigmaos-{}-{}", self.name, file.replace('.', "_")));
+        let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp)?;
-        let tarball = tmp.join("syncdb.tar.gz");
-        let status = std::process::Command::new("curl")
+        let tarball = tmp.join(file);
+        let url = format!("{}/{}", self.url.trim_end_matches('/'), file);
+        let status = Command::new("curl")
             .args(["-fL", "--retry", "2"])
-            .arg(format!("{}/syncdb.tar.gz", self.url.trim_end_matches('/')))
+            .arg(&url)
             .arg("-o")
             .arg(&tarball)
             .status()?;
         if !status.success() {
-            anyhow::bail!("failed to download sync db for repository {}", self.name);
+            let _ = std::fs::remove_dir_all(&tmp);
+            anyhow::bail!("failed to download {} for repository {}", file, self.name);
         }
         let extract = tmp.join("db");
         std::fs::create_dir_all(&extract)?;
-        let status = std::process::Command::new("tar")
-            .args(["-xzf"])
+        let status = Command::new("tar")
+            .args(["-xf"])
             .arg(&tarball)
             .arg("-C")
             .arg(&extract)
             .status()?;
         if !status.success() {
-            anyhow::bail!("failed to extract sync db for repository {}", self.name);
+            let _ = std::fs::remove_dir_all(&tmp);
+            anyhow::bail!("failed to extract {} for repository {}", file, self.name);
         }
+        Ok((tmp, extract))
+    }
+
+    /// Download and unpack the remote sync db tarball.
+    fn sync_remote(&self) -> Result<HashMap<String, Package>> {
+        let (tmp, extract) = self.fetch_db_tarball("syncdb.tar.gz")?;
         let result = load_db_dir(&extract);
         let _ = std::fs::remove_dir_all(&tmp);
         result
+    }
+
+    /// Sync the files database (`pacman -Fy` equivalent).
+    ///
+    /// Downloads `{url}/files.tar.gz` (remote) or reads per-package
+    /// `files` entries (local dir) and attaches file lists to the
+    /// matching packages already loaded by [`Repository::sync`].
+    pub fn sync_files(&mut self) -> Result<()> {
+        let loaded = if self.url.starts_with("http://") || self.url.starts_with("https://") {
+            let (tmp, extract) = self.fetch_db_tarball("files.tar.gz")?;
+            let r = load_files_dir(&extract);
+            let _ = std::fs::remove_dir_all(&tmp);
+            r?
+        } else {
+            load_files_dir(Path::new(&self.url))?
+        };
+        for (name, files) in loaded {
+            if let Some(pkg) = self.packages.get_mut(&name) {
+                pkg.files = files;
+            }
+        }
+        Ok(())
     }
 
     /// Get package
@@ -149,6 +189,61 @@ fn load_db_dir(dir: &Path) -> Result<HashMap<String, Package>> {
         }
     }
     Ok(out)
+}
+
+/// Load a pacman files-db directory into a `pkgname → files` map.
+///
+/// Pacman files dbs use the same per-package subdirectory layout as
+/// sync dbs, but each dir contains a `files` file instead of `desc`.
+fn load_files_dir(dir: &Path) -> Result<HashMap<String, Vec<FileEntry>>> {
+    let mut out = HashMap::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let files_path = path.join("files");
+        if files_path.is_file() {
+            if let Ok(text) = std::fs::read_to_string(&files_path) {
+                out.insert(name, parse_files_db(&text));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Parse a pacman files-db `files` file.
+///
+/// Format: `%FILES%` section header followed by one path per line;
+/// paths ending in `/` are directories. Other `%FIELD%` sections
+/// terminate the list.
+fn parse_files_db(text: &str) -> Vec<FileEntry> {
+    let mut in_files = false;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t == "%FILES%" {
+            in_files = true;
+            continue;
+        }
+        if t.starts_with('%') && t.ends_with('%') {
+            in_files = false;
+            continue;
+        }
+        if !in_files || t.is_empty() {
+            continue;
+        }
+        let is_dir = t.ends_with('/');
+        out.push(FileEntry {
+            path: PathBuf::from(t.trim_end_matches('/')),
+            size: 0,
+            // mode records dir-ness heuristically: S_IFDIR|0755 vs S_IFREG|0644
+            mode: if is_dir { 0o40755 } else { 0o100644 },
+        });
+    }
+    out
 }
 
 /// Parse a pacman `desc` file into a [`Package`].
@@ -259,5 +354,33 @@ mod tests {
         let mut repo = Repository::new("bad", "/nonexistent/sigmaos-db").unwrap();
         assert!(repo.sync().is_err());
         assert!(!repo.is_synced());
+    }
+
+    #[test]
+    fn test_parse_files_db() {
+        let text = "%FILES%\nusr/bin/foo\netc/\nusr/lib/libfoo.so\n%FOO%\nbar\n";
+        let files = parse_files_db(text);
+        assert_eq!(files.len(), 3);
+        assert_eq!(files[0].path, PathBuf::from("usr/bin/foo"));
+        assert_eq!(files[0].mode, 0o100644);
+        assert_eq!(files[1].path, PathBuf::from("etc"));
+        assert_eq!(files[1].mode, 0o40755);
+        assert_eq!(files[2].path, PathBuf::from("usr/lib/libfoo.so"));
+    }
+
+    #[test]
+    fn test_sync_files_local_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkgdir = dir.path().join("foo");
+        std::fs::create_dir_all(&pkgdir).unwrap();
+        std::fs::write(pkgdir.join("desc"), "%NAME%\nfoo\n%VERSION%\n1.0-1\n").unwrap();
+        std::fs::write(pkgdir.join("files"), "%FILES%\nusr/bin/foo\n").unwrap();
+        let mut repo = Repository::new("local", dir.path().to_str().unwrap()).unwrap();
+        repo.sync().unwrap();
+        repo.sync_files().unwrap();
+        let pkg = repo.get_package("foo").unwrap();
+        assert_eq!(pkg.files.len(), 1);
+        assert_eq!(pkg.files[0].path, PathBuf::from("usr/bin/foo"));
+        assert_eq!(pkg.repo, "local");
     }
 }

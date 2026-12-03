@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS pacman — Pacman package manager wrapper.
+//! SigmaOS pacman — native package manager engine and CLI.
 //!
-//! Delegates to the system's pacman while tracking installations
-//! in the SigmaOS state database.
+//! [`pacman::Pacman`] is the full engine: pacman.conf repository loading,
+//! sync-db/files-db syncing, ALPM-style dependency solving, localdb
+//! persistence, install reasons, file-integrity verification, and
+//! orphan detection. [`PacmanManager`] is a lightweight state-file
+//! wrapper retained for compatibility.
 
 #![forbid(unsafe_code)]
 

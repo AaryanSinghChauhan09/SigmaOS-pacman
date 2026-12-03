@@ -273,8 +273,14 @@ impl Pacman {
     }
 
     /// Get package info
+    ///
+    /// Checks the localdb first (`pacman -Qi`), then falls back to
+    /// repositories and AUR (`pacman -Si`).
     pub fn info(&self, package_name: &str) -> Result<Package> {
-        self.database.get(package_name)
+        if let Ok(p) = self.database.get(package_name) {
+            return Ok(p);
+        }
+        self.find_package(package_name)
     }
 
     /// List installed packages
@@ -499,6 +505,82 @@ impl Pacman {
             }
         }
         Ok(())
+    }
+
+    /// Sync files databases for all repositories (`pacman -Fy`).
+    ///
+    /// Requires repositories to be synced first so file lists can be
+    /// attached to the loaded packages.
+    pub fn sync_files(&mut self) -> Result<()> {
+        for repo in self.repositories.values_mut() {
+            repo.sync_files()?;
+        }
+        Ok(())
+    }
+
+    /// Find packages owning a file path (`pacman -F` query).
+    ///
+    /// Searches synced repository packages first, then installed
+    /// packages. Returns `(repo, package)` pairs; repo is `"local"` for
+    /// installed packages.
+    pub fn find_file_owners(&self, path: &str) -> Result<Vec<(String, String)>> {
+        // pacman dbs store paths without a leading slash; accept both.
+        let needle = PathBuf::from(path.trim_start_matches('/'));
+        let mut out = Vec::new();
+        for repo in self.repositories.values() {
+            for pkg in repo.packages.values() {
+                if pkg.files.iter().any(|f| f.path == needle) {
+                    out.push((repo.name.clone(), pkg.name.clone()));
+                }
+            }
+        }
+        for pkg in self.database.list_installed()? {
+            if pkg.files.iter().any(|f| f.path == needle) {
+                out.push(("local".to_string(), pkg.name.clone()));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Load repositories from a pacman.conf-style file.
+    ///
+    /// Each `[section]` containing a `Server = url` line registers a
+    /// repository named after the section. `Include` directives and
+    /// non-server settings are ignored. Returns the number of repos
+    /// registered.
+    pub fn load_repos(&mut self, path: &str) -> Result<usize> {
+        let text = std::fs::read_to_string(path)?;
+        let mut section = String::new();
+        let mut count = 0;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                section = line[1..line.len() - 1].trim().to_string();
+                continue;
+            }
+            if section.is_empty() || section == "options" {
+                continue;
+            }
+            if let Some((k, v)) = line.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("server") {
+                    let url = v.trim();
+                    // file:// URLs address local db dirs — strip the scheme
+                    // so Repository::sync sees a plain filesystem path.
+                    let url = url
+                        .strip_prefix("file://localhost")
+                        .or_else(|| url.strip_prefix("file://"))
+                        .unwrap_or(url);
+                    if !url.is_empty() && !self.repositories.contains_key(&section) {
+                        self.add_repo(&section, url)?;
+                        count += 1;
+                    }
+                }
+            }
+        }
+        Ok(count)
     }
 
     /// Find package in repositories
@@ -900,6 +982,48 @@ mod tests {
         let orphans = pacman.orphaned_packages().unwrap();
         assert_eq!(orphans.len(), 1);
         assert_eq!(orphans[0].name, "orphan");
+    }
+
+    #[test]
+    fn load_repos_parses_pacman_conf() {
+        let tmp = tempfile::tempdir().unwrap();
+        let conf = tmp.path().join("pacman.conf");
+        std::fs::write(
+            &conf,
+            "[options]\nHoldPkg = linux\n\n[core]\nServer = https://mirror.example/core\nServer = https://mirror2.example/core\n\n[extra]\n# comment\nServer = file:///srv/repo\n",
+        )
+        .unwrap();
+        let mut pacman = Pacman::new().unwrap();
+        pacman.database =
+            crate::database::PackageDatabase::with_path(tmp.path().join("local")).unwrap();
+        let n = pacman.load_repos(conf.to_str().unwrap()).unwrap();
+        assert_eq!(n, 2);
+        assert!(pacman.repositories.contains_key("core"));
+        assert!(pacman.repositories.contains_key("extra"));
+        assert_eq!(pacman.repositories["extra"].url, "/srv/repo");
+        // options section must not register a repo
+        assert!(!pacman.repositories.contains_key("options"));
+    }
+
+    #[test]
+    fn find_file_owners_searches_repos_and_local() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut pacman = Pacman::new().unwrap();
+        pacman.database =
+            crate::database::PackageDatabase::with_path(tmp.path().join("local")).unwrap();
+        let mut repo = Repository::new("core", "file:///repo").unwrap();
+        let mut pkg = Package::new("foo", "1.0");
+        pkg.files = vec![crate::pacman::FileEntry {
+            path: PathBuf::from("usr/bin/foo"),
+            size: 0,
+            mode: 0o100644,
+        }];
+        repo.packages.insert("foo".to_string(), pkg);
+        pacman.repositories.insert("core".to_string(), repo);
+
+        let owners = pacman.find_file_owners("usr/bin/foo").unwrap();
+        assert_eq!(owners, vec![("core".to_string(), "foo".to_string())]);
+        assert!(pacman.find_file_owners("usr/bin/none").unwrap().is_empty());
     }
 
     #[test]
