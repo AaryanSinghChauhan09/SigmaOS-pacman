@@ -663,7 +663,10 @@ impl Pacman {
     }
 
     /// Check for updates
-    fn check_updates(&self) -> Result<Vec<PackageUpdate>> {
+    ///
+    /// Compares installed packages against synced repositories without
+    /// modifying anything (`checkupdates` equivalent).
+    pub fn check_updates(&self) -> Result<Vec<PackageUpdate>> {
         let mut updates = Vec::new();
 
         for installed in self.database.list_installed()? {

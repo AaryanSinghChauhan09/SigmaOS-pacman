@@ -31,6 +31,7 @@ fn usage() -> ! {
     eprintln!("  install <pkg>...      Install packages with dependencies");
     eprintln!("  remove <pkg>...       Remove packages");
     eprintln!("  update                Sync and upgrade all packages");
+    eprintln!("  checkupdates          List pending updates without installing");
     eprintln!("  search <query>        Search repositories and installed packages");
     eprintln!("  info <pkg>            Show package details");
     eprintln!("  list [query]          List installed packages");
@@ -98,6 +99,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             for name in &args[2..] {
                 pm.remove(name)?;
                 println!("Removed {}", name);
+            }
+        }
+        "checkupdates" => {
+            // Dry-run upgrade check: sync dbs, list pending updates.
+            if !pm.repositories.is_empty() {
+                pm.sync()?;
+            }
+            let updates = pm.check_updates()?;
+            if updates.is_empty() {
+                println!("System is up to date");
+            } else {
+                for u in updates {
+                    println!("{} {} -> {}", u.package, u.from_version, u.to_version);
+                }
             }
         }
         "update" => {
