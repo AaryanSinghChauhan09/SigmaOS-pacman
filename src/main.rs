@@ -49,6 +49,7 @@ fn usage() -> ! {
     eprintln!("  check <pkg|dep>...    Check dependency satisfiability (pacman -T)");
     eprintln!("  verify [pkg]          Verify installed file integrity (-Qk)");
     eprintln!("  clean [all]           Remove cached package archives (-Sc/-Scc)");
+    eprintln!("  pkgfile [--files] <archive>   Inspect a .pkg.tar.* file (pacman -W)");
     process::exit(1);
 }
 
@@ -394,6 +395,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     eprintln!("{} issue(s) found", total);
                     process::exit(1);
                 }
+            }
+        }
+        // pacman -W: query a package archive file directly
+        "pkgfile" => {
+            let mut files = false;
+            let mut archive: Option<std::path::PathBuf> = None;
+            for a in &args[2..] {
+                match a.as_str() {
+                    "--files" | "-l" => files = true,
+                    _ => archive = Some(std::path::PathBuf::from(a)),
+                }
+            }
+            let Some(archive) = archive else {
+                eprintln!("pkgfile: missing package archive");
+                process::exit(2);
+            };
+            let pkg = sigmaos_pacman::pkgfile::load_package_archive(&archive)
+                .map_err(|e| format!("{}: {}", archive.display(), e))?;
+            if files {
+                for f in &pkg.files {
+                    println!("{}", f.path.display());
+                }
+            } else {
+                println!("Name            : {}", pkg.name);
+                println!("Version         : {}", pkg.version);
+                if !pkg.description.is_empty() {
+                    println!("Description     : {}", pkg.description);
+                }
+                println!("Architecture    : {}", pkg.arch);
+                println!("Installed Size  : {}", pkg.installed_size);
+                if pkg.build_date != 0 {
+                    println!("Build Date      : {}", pkg.build_date);
+                }
+                if !pkg.depends.is_empty() {
+                    println!("Depends On      : {}", pkg.depends.join(" "));
+                }
+                println!("Files           : {}", pkg.files.len());
             }
         }
         _ => usage(),
