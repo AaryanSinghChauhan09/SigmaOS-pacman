@@ -509,6 +509,31 @@ impl Pacman {
         Ok(missing)
     }
 
+    /// Packages that depend on `package_name` (`pacman -Qi` "Required By").
+    ///
+    /// Scans the localdb for installed packages whose `depends` entries
+    /// name the package directly or name one of its `provides` entries.
+    pub fn required_by(&self, package_name: &str) -> Result<Vec<String>> {
+        let target = self.database.get(package_name)?;
+        let mut names: Vec<String> = self
+            .database
+            .list_installed()?
+            .iter()
+            .filter(|p| {
+                p.name != package_name
+                    && p.depends.iter().any(|dep| {
+                        let spec = crate::solver::parse_spec(dep);
+                        spec.name == target.name
+                            || target.provides.iter().any(|pr| pr == &spec.name)
+                    })
+            })
+            .map(|p| p.name.clone())
+            .collect();
+        names.sort();
+        names.dedup();
+        Ok(names)
+    }
+
     /// Set a package's install reason (`pacman -D --asexplicit/--asdeps`).
     pub fn set_install_reason(
         &mut self,
@@ -1560,6 +1585,29 @@ mod tests {
         pacman.database.add(app).unwrap();
         pacman.database.add(lib).unwrap();
         assert!(pacman.orphaned_packages().unwrap().is_empty());
+    }
+
+    #[test]
+    fn required_by_lists_reverse_deps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut pacman = Pacman::new().unwrap();
+        pacman.database =
+            crate::database::PackageDatabase::with_path(tmp.path().join("local")).unwrap();
+        let mut lib = Package::new("lib", "1.0");
+        lib.provides = vec!["libfoo.so".to_string()];
+        let mut app = Package::new("app", "1.0");
+        app.depends = vec!["lib>=1.0".to_string()];
+        let mut shim = Package::new("shim", "1.0");
+        shim.depends = vec!["libfoo.so".to_string()];
+        let other = Package::new("other", "1.0");
+        pacman.database.add(lib).unwrap();
+        pacman.database.add(app).unwrap();
+        pacman.database.add(shim).unwrap();
+        pacman.database.add(other).unwrap();
+
+        let req = pacman.required_by("lib").unwrap();
+        // app depends on lib directly; shim depends on lib's provides entry.
+        assert_eq!(req, vec!["app".to_string(), "shim".to_string()]);
     }
 
     fn write_test_archive(dir: &std::path::Path, name: &str, depends: &str) -> std::path::PathBuf {

@@ -260,6 +260,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("URL         : {}", p.url);
                 println!("License     : {}", p.license);
                 println!("Depends     : {}", p.depends.join(" "));
+                // pacman -Qi "Required By": reverse deps from the localdb
+                // (only meaningful for installed packages).
+                if let Ok(req) = pm.required_by(&p.name) {
+                    if !req.is_empty() {
+                        println!("Required By : {}", req.join(" "));
+                    }
+                }
                 println!("Size        : {}", p.size);
             }
         }
