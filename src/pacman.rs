@@ -322,7 +322,7 @@ impl Pacman {
     /// Execute hooks
     pub fn execute_hooks(&self, event: &str, package: &str) -> Result<()> {
         for hook in &self.hooks {
-            if hook.event == event && hook.package == package {
+            if hook.matches(event, package) {
                 hook.execute()?;
             }
         }
