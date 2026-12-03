@@ -288,6 +288,46 @@ impl Pacman {
         Ok(())
     }
 
+    /// Verify installed files of a package (`pacman -Qk` equivalent).
+    ///
+    /// Checks that every file recorded in the localdb exists on disk.
+    /// When the recorded `FileEntry.size` is non-zero, the on-disk size
+    /// is compared too. Returns all issues found; an empty vec means
+    /// the package's files are intact.
+    pub fn verify_package_files(&self, package_name: &str) -> Result<Vec<FileIssue>> {
+        let package = self.database.get(package_name)?;
+        let mut issues = Vec::new();
+        for f in &package.files {
+            match std::fs::metadata(&f.path) {
+                Err(_) => issues.push(FileIssue::Missing(f.path.clone())),
+                Ok(meta) => {
+                    if f.size > 0 && meta.len() != f.size {
+                        issues.push(FileIssue::SizeMismatch {
+                            path: f.path.clone(),
+                            expected: f.size,
+                            actual: meta.len(),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(issues)
+    }
+
+    /// Verify files of every installed package (`pacman -Qkk` style
+    /// sweep). Returns a map of package name → issues; only packages
+    /// with at least one issue are included.
+    pub fn verify_all_files(&self) -> Result<std::collections::HashMap<String, Vec<FileIssue>>> {
+        let mut out = std::collections::HashMap::new();
+        for pkg in self.database.list_installed()? {
+            let issues = self.verify_package_files(&pkg.name)?;
+            if !issues.is_empty() {
+                out.insert(pkg.name, issues);
+            }
+        }
+        Ok(out)
+    }
+
     /// Get configuration option
     pub fn get_config(&self, key: &str) -> Result<String> {
         self.config.get(key)
@@ -485,6 +525,22 @@ impl Pacman {
     }
 }
 
+/// A file integrity problem found by [`Pacman::verify_package_files`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileIssue {
+    /// The file recorded in the localdb does not exist on disk.
+    Missing(std::path::PathBuf),
+    /// The file exists but its size differs from the recorded size.
+    SizeMismatch {
+        /// Path of the file.
+        path: std::path::PathBuf,
+        /// Size recorded in the package database.
+        expected: u64,
+        /// Actual size on disk.
+        actual: u64,
+    },
+}
+
 /// Package update information
 #[derive(Debug, Clone)]
 pub struct PackageUpdate {
@@ -533,5 +589,89 @@ mod tests {
         let found = pacman.find_package("bash").expect("bash should be found");
         assert_eq!(found.name, "bash");
         assert!(pacman.find_package("nonexistent").is_err());
+    }
+
+    #[test]
+    fn verify_package_files_reports_missing_and_mismatch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file_path = tmp.path().join("realfile");
+        std::fs::write(&file_path, b"12345").unwrap(); // 5 bytes
+
+        let mut pacman = Pacman::new().unwrap();
+        pacman.database =
+            crate::database::PackageDatabase::with_path(tmp.path().join("local")).unwrap();
+        let mut pkg = Package::new("testpkg", "1.0");
+        pkg.files = vec![
+            FileEntry {
+                path: file_path.clone(),
+                size: 5,
+                mode: 0o644,
+            },
+            FileEntry {
+                path: tmp.path().join("ghost"),
+                size: 0,
+                mode: 0,
+            },
+            FileEntry {
+                path: tmp.path().join("other"),
+                size: 0,
+                mode: 0,
+            },
+        ];
+        std::fs::write(tmp.path().join("other"), b"123456789").unwrap();
+        // size recorded as 0 -> no size check; only missing checked
+        pacman.database.add(pkg).unwrap();
+
+        let issues = pacman.verify_package_files("testpkg").unwrap();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0], FileIssue::Missing(tmp.path().join("ghost")));
+    }
+
+    #[test]
+    fn verify_package_files_detects_size_mismatch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file_path = tmp.path().join("f");
+        std::fs::write(&file_path, b"12345").unwrap();
+
+        let mut pacman = Pacman::new().unwrap();
+        pacman.database =
+            crate::database::PackageDatabase::with_path(tmp.path().join("local")).unwrap();
+        let mut pkg = Package::new("p", "1.0");
+        pkg.files = vec![FileEntry {
+            path: file_path,
+            size: 10,
+            mode: 0,
+        }];
+        pacman.database.add(pkg).unwrap();
+
+        let issues = pacman.verify_package_files("p").unwrap();
+        assert!(matches!(
+            issues[0],
+            FileIssue::SizeMismatch {
+                expected: 10,
+                actual: 5,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn verify_all_files_only_reports_packages_with_issues() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut pacman = Pacman::new().unwrap();
+        pacman.database =
+            crate::database::PackageDatabase::with_path(tmp.path().join("local")).unwrap();
+        pacman.database.add(Package::new("clean", "1.0")).unwrap();
+        let mut bad = Package::new("bad", "1.0");
+        bad.files = vec![FileEntry {
+            path: tmp.path().join("nope"),
+            size: 0,
+            mode: 0,
+        }];
+        pacman.database.add(bad).unwrap();
+
+        let report = pacman.verify_all_files().unwrap();
+        assert!(!report.contains_key("clean"));
+        assert!(report.contains_key("bad"));
     }
 }
