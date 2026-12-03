@@ -212,6 +212,7 @@ pub(crate) fn parse_desc(text: &str) -> Option<Package> {
             Some("ISIZE") => p.installed_size = t.parse().unwrap_or(0),
             Some("CSIZE") => p.size = t.parse().unwrap_or(0),
             Some("BUILDDATE") => p.build_date = t.parse().unwrap_or(0),
+            Some("REASON") => p.install_reason = crate::package::InstallReason::from_db(t),
             _ => {}
         }
         field = None;

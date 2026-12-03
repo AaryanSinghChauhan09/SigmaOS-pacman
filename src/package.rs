@@ -24,6 +24,36 @@ pub struct Package {
     pub scripts: PackageScripts,
     pub repo: String,
     pub build_date: u64,
+    /// Why the package was installed (`pacman -D` reason).
+    pub install_reason: InstallReason,
+}
+
+/// Install reason recorded in the localdb (`%REASON%`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InstallReason {
+    /// Explicitly requested by the user (`-Qe`).
+    #[default]
+    Install,
+    /// Installed automatically as a dependency (`-Qd`).
+    Depend,
+}
+
+impl InstallReason {
+    /// Parse the numeric `%REASON%` value (0 = install, 1 = depend).
+    pub fn from_db(v: &str) -> Self {
+        match v.trim() {
+            "1" => Self::Depend,
+            _ => Self::Install,
+        }
+    }
+
+    /// The numeric `%REASON%` value.
+    pub fn to_db(self) -> u8 {
+        match self {
+            Self::Install => 0,
+            Self::Depend => 1,
+        }
+    }
 }
 
 /// Package scripts
@@ -58,6 +88,7 @@ impl Package {
             scripts: PackageScripts::default(),
             repo: String::new(),
             build_date: 0,
+            install_reason: InstallReason::Install,
         }
     }
 

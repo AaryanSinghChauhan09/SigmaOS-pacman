@@ -112,8 +112,10 @@ impl PackageDatabase {
                 }
             }
             desc.push_str(&format!(
-                "%ISIZE%\n{}\n%CSIZE%\n{}\n",
-                pkg.installed_size, pkg.size
+                "%ISIZE%\n{}\n%CSIZE%\n{}\n%REASON%\n{}\n",
+                pkg.installed_size,
+                pkg.size,
+                pkg.install_reason.to_db()
             ));
             std::fs::write(dir.join("desc"), desc)?;
             let files: String = pkg

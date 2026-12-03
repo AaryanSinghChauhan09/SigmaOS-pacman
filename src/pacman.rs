@@ -97,7 +97,7 @@ impl Pacman {
 
         // Create transaction
         let mut transaction = Transaction::new_install(package)?;
-        for dep in deps {
+        for dep in &deps {
             transaction.add_operation(crate::transaction::Operation::Install {
                 package: dep.name.clone(),
                 repo: dep.repo.clone(),
@@ -106,6 +106,12 @@ impl Pacman {
 
         // Execute transaction
         self.execute_transaction(transaction)?;
+
+        // Dependencies pulled in automatically are marked as such
+        // (`pacman -D --asdeps` semantics).
+        for dep in &deps {
+            let _ = self.set_install_reason(&dep.name, crate::package::InstallReason::Depend);
+        }
 
         Ok(())
     }
@@ -286,6 +292,42 @@ impl Pacman {
     pub fn set_config(&mut self, key: &str, value: &str) -> Result<()> {
         self.config.set(key, value)?;
         Ok(())
+    }
+
+    /// Set a package's install reason (`pacman -D --asexplicit/--asdeps`).
+    pub fn set_install_reason(
+        &mut self,
+        package_name: &str,
+        reason: crate::package::InstallReason,
+    ) -> Result<()> {
+        let pkg = self
+            .database
+            .packages
+            .get_mut(package_name)
+            .ok_or_else(|| anyhow::anyhow!("package not installed: {}", package_name))?;
+        pkg.install_reason = reason;
+        self.database.save()?;
+        Ok(())
+    }
+
+    /// List explicitly-installed packages (`pacman -Qe`).
+    pub fn list_explicit(&self) -> Result<Vec<Package>> {
+        Ok(self
+            .database
+            .list_installed()?
+            .into_iter()
+            .filter(|p| p.install_reason == crate::package::InstallReason::Install)
+            .collect())
+    }
+
+    /// List packages installed as dependencies (`pacman -Qd`).
+    pub fn list_deps(&self) -> Result<Vec<Package>> {
+        Ok(self
+            .database
+            .list_installed()?
+            .into_iter()
+            .filter(|p| p.install_reason == crate::package::InstallReason::Depend)
+            .collect())
     }
 
     /// Verify installed files of a package (`pacman -Qk` equivalent).
@@ -673,5 +715,46 @@ mod tests {
         let report = pacman.verify_all_files().unwrap();
         assert!(!report.contains_key("clean"));
         assert!(report.contains_key("bad"));
+    }
+
+    #[test]
+    fn install_reason_roundtrips_and_filters() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut pacman = Pacman::new().unwrap();
+        pacman.database =
+            crate::database::PackageDatabase::with_path(tmp.path().join("local")).unwrap();
+        pacman.database.add(Package::new("top", "1.0")).unwrap();
+        let dep = Package::new("lib", "2.0");
+        pacman.database.add(dep.clone()).unwrap();
+
+        pacman
+            .set_install_reason("lib", crate::package::InstallReason::Depend)
+            .unwrap();
+
+        assert_eq!(pacman.list_explicit().unwrap().len(), 1);
+        assert_eq!(pacman.list_explicit().unwrap()[0].name, "top");
+        assert_eq!(pacman.list_deps().unwrap()[0].name, "lib");
+
+        // reason persists through save/init
+        pacman.database.save().unwrap();
+        let mut db2 =
+            crate::database::PackageDatabase::with_path(tmp.path().join("local")).unwrap();
+        db2.init().unwrap();
+        assert_eq!(
+            db2.get("lib").unwrap().install_reason,
+            crate::package::InstallReason::Depend
+        );
+        assert_eq!(
+            db2.get("top").unwrap().install_reason,
+            crate::package::InstallReason::Install
+        );
+    }
+
+    #[test]
+    fn set_install_reason_unknown_package_errors() {
+        let mut pacman = Pacman::new().unwrap();
+        assert!(pacman
+            .set_install_reason("ghost", crate::package::InstallReason::Depend)
+            .is_err());
     }
 }
