@@ -37,7 +37,7 @@ pub fn parse_spec(spec: &str) -> DepSpec {
         ("<=", ConstraintOp::Lte),
         ("=", ConstraintOp::Eq),
         (">", ConstraintOp::Gt),
-        ("<", ConstraintOp::Lte),
+        ("<", ConstraintOp::Lt),
     ] {
         if let Some(pos) = spec.find(op_str) {
             // For `>`, ensure it's not `>=` (already matched) — fine since
@@ -198,6 +198,11 @@ mod tests {
         let s = parse_spec("foo=1.0-1");
         assert!(satisfies(&s, "1.0-1"));
         assert!(!satisfies(&s, "1.0-2"));
+        // Regression: '<' must be strict less-than, not <=.
+        let s = parse_spec("foo<2.0");
+        assert_eq!(s.op, Some(ConstraintOp::Lt));
+        assert!(satisfies(&s, "1.9"));
+        assert!(!satisfies(&s, "2.0"));
     }
 
     #[test]
