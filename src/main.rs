@@ -45,6 +45,7 @@ fn usage() -> ! {
     eprintln!("  reason <pkg> <install|depend>   Set install reason (pacman -D)");
     eprintln!("  check <pkg|dep>...    Check dependency satisfiability (pacman -T)");
     eprintln!("  verify [pkg]          Verify installed file integrity (-Qk)");
+    eprintln!("  clean [all]           Remove cached package archives (-Sc/-Scc)");
     process::exit(1);
 }
 
@@ -259,6 +260,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 process::exit(1);
             }
+        }
+        "clean" => {
+            let all = args.iter().skip(2).any(|a| a == "all" || a == "-scc");
+            let n = pm.clean_cache(all)?;
+            println!("Removed {} cached package file(s)", n);
         }
         "verify" => {
             if args.len() >= 3 {

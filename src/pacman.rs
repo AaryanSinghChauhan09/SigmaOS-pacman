@@ -12,7 +12,7 @@ use crate::repository::Repository;
 use crate::transaction::Transaction;
 use anyhow::Result;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Pacman package manager
 pub struct Pacman {
@@ -585,6 +585,69 @@ impl Pacman {
             }
         }
         Ok(out)
+    }
+
+    /// Extract the package name from a `*.pkg.tar.*` cache filename.
+    ///
+    /// Filenames are `<name>-<pkgver>-<pkgrel>-<arch>.pkg.tar.*`; the
+    /// name may itself contain dashes, so we strip the last three
+    /// dash-separated fields plus the archive suffix.
+    fn cache_pkg_name(file_name: &str) -> Option<String> {
+        let stem = file_name
+            .strip_suffix(".pkg.tar.zst")
+            .or_else(|| file_name.strip_suffix(".pkg.tar.xz"))
+            .or_else(|| file_name.strip_suffix(".pkg.tar.gz"))
+            .or_else(|| file_name.strip_suffix(".pkg.tar"))?;
+        let mut parts = stem.rsplitn(4, '-');
+        let _arch = parts.next()?;
+        let _rel = parts.next()?;
+        let _ver = parts.next()?;
+        parts.next().map(str::to_string)
+    }
+
+    /// Remove cached package archives (`pacman -Sc` / `pacman -Scc`).
+    ///
+    /// `all=false` removes only archives whose package is not currently
+    /// installed; `all=true` removes every archive. Returns the number
+    /// of files removed. Cache dir: `$SIGMAOS_PACMAN_CACHE` or
+    /// `/var/cache/pacman/pkg`.
+    pub fn clean_cache(&self, all: bool) -> Result<usize> {
+        let dir = std::env::var_os("SIGMAOS_PACMAN_CACHE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/var/cache/pacman/pkg"));
+        self.clean_cache_dir(&dir, all)
+    }
+
+    /// [`Pacman::clean_cache`] against an explicit directory.
+    pub fn clean_cache_dir(&self, dir: &Path, all: bool) -> Result<usize> {
+        if !dir.is_dir() {
+            return Ok(0);
+        }
+        let installed: std::collections::HashSet<String> = self
+            .database
+            .list_installed()?
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        let mut removed = 0usize;
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if !path.is_file() || !crate::pkgfile::is_package_archive(&path) {
+                continue;
+            }
+            if !all {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if let Some(pkg) = Self::cache_pkg_name(&name) {
+                    if installed.contains(&pkg) {
+                        continue;
+                    }
+                }
+            }
+            std::fs::remove_file(&path)?;
+            removed += 1;
+        }
+        Ok(removed)
     }
 
     /// Get configuration option
@@ -1264,6 +1327,38 @@ mod tests {
         assert!(!pacman.database.is_installed("app"));
         assert!(!pacman.database.is_installed("liba"));
         assert!(!pacman.database.is_installed("libb"));
+    }
+
+    #[test]
+    fn clean_cache_removes_only_uninstalled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("pkg");
+        std::fs::create_dir_all(&cache).unwrap();
+        for f in [
+            "keep-me-1.0-1-x86_64.pkg.tar.zst",
+            "gone-pkg-2.0-1-x86_64.pkg.tar.zst",
+            "not-a-package.txt",
+        ] {
+            std::fs::write(cache.join(f), b"x").unwrap();
+        }
+        let mut pacman = Pacman::new().unwrap();
+        pacman.database =
+            crate::database::PackageDatabase::with_path(tmp.path().join("local")).unwrap();
+        pacman
+            .database
+            .add(Package::new("keep-me", "1.0-1"))
+            .unwrap();
+
+        // -Sc: only the uninstalled package's archive is removed.
+        assert_eq!(pacman.clean_cache_dir(&cache, false).unwrap(), 1);
+        assert!(cache.join("keep-me-1.0-1-x86_64.pkg.tar.zst").exists());
+        assert!(!cache.join("gone-pkg-2.0-1-x86_64.pkg.tar.zst").exists());
+        assert!(cache.join("not-a-package.txt").exists());
+
+        // -Scc: everything goes, including the installed package's archive.
+        assert_eq!(pacman.clean_cache_dir(&cache, true).unwrap(), 1);
+        assert!(!cache.join("keep-me-1.0-1-x86_64.pkg.tar.zst").exists());
+        assert!(cache.join("not-a-package.txt").exists());
     }
 
     #[test]
