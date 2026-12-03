@@ -13,6 +13,7 @@ use crate::transaction::Transaction;
 use anyhow::Result;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// Pacman package manager
 pub struct Pacman {
@@ -23,6 +24,13 @@ pub struct Pacman {
     pub aur: AurHelper,
     pub groups: HashMap<String, PackageGroup>,
     pub initialized: bool,
+    /// Installation root for payload extraction (`SIGMAOS_ROOT`,
+    /// default `/`). Mirrors pacman's `--root`.
+    pub root: PathBuf,
+    /// When true, transactions record metadata without downloading
+    /// or extracting package payloads (`pacman -w` download-only is
+    /// the inverse; this is a dry-install mode for testing).
+    pub download_only: bool,
 }
 
 impl Pacman {
@@ -36,6 +44,10 @@ impl Pacman {
             aur: AurHelper::new()?,
             groups: HashMap::new(),
             initialized: false,
+            root: std::env::var_os("SIGMAOS_ROOT")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/")),
+            download_only: false,
         })
     }
 
@@ -154,7 +166,7 @@ impl Pacman {
         let package = self.aur.build_package(package_name)?;
 
         // Install package
-        self.install_package(&package)?;
+        self.install_package(&package, None)?;
 
         Ok(())
     }
@@ -211,7 +223,7 @@ impl Pacman {
         if self.database.is_installed(&pkg.name) {
             self.database.remove(&pkg.name)?;
         }
-        self.install_package(&pkg)?;
+        self.install_package(&pkg, Some(archive))?;
         self.database.save()?;
         self.execute_hooks("post-install", &pkg.name)?;
         Ok(pkg)
@@ -969,10 +981,13 @@ impl Pacman {
             match operation {
                 crate::transaction::Operation::Install { package, repo: _ } => {
                     if let Ok(pkg) = self.find_package(&package) {
-                        self.install_package(&pkg)?;
+                        self.install_package(&pkg, None)?;
                     }
                 }
                 crate::transaction::Operation::Remove { package } => {
+                    if let Ok(pkg) = self.database.get_installed(&package) {
+                        self.remove_payload(&pkg)?;
+                    }
                     self.database.remove(&package)?;
                 }
                 crate::transaction::Operation::Upgrade { package, from, to } => {
@@ -986,8 +1001,94 @@ impl Pacman {
     }
 
     /// Install package
-    fn install_package(&mut self, package: &Package) -> Result<()> {
-        self.database.add(package.clone())?;
+    ///
+    /// `archive` is the local `.pkg.tar.*` path for `-U` installs;
+    /// `None` means a repo/AUR package whose archive is downloaded
+    /// from the owning repository's servers.
+    fn install_package(&mut self, package: &Package, archive: Option<&Path>) -> Result<()> {
+        let mut pkg = package.clone();
+        if self.download_only {
+            self.database.add(pkg)?;
+            return Ok(());
+        }
+        let archive_path = match archive {
+            Some(p) => Some(p.to_path_buf()),
+            None => self.download_package(&pkg),
+        };
+        if let Some(ap) = archive_path {
+            let entries = crate::pkgfile::extract_package(&ap, &self.root)?;
+            pkg.files = entries;
+            if pkg.installed_size == 0 {
+                pkg.installed_size = pkg.files.iter().map(|f| f.size).sum();
+            }
+        }
+        self.database.add(pkg)?;
+        Ok(())
+    }
+
+    /// Locate and download a repo package's `.pkg.tar.*` archive into
+    /// the package cache. Returns `None` when no archive can be found
+    /// (callers then record metadata only).
+    fn download_package(&self, pkg: &Package) -> Option<PathBuf> {
+        let cache = std::env::var("SIGMAOS_PACMAN_CACHE")
+            .unwrap_or_else(|_| "/var/cache/sigmaos/pacman/pkg".to_string());
+        let _ = std::fs::create_dir_all(&cache);
+        for repo in self.repositories.values() {
+            if !repo.packages.contains_key(&pkg.name) {
+                continue;
+            }
+            for url in std::iter::once(&repo.url).chain(repo.mirrors.iter()) {
+                for ext in [".pkg.tar.zst", ".pkg.tar.xz", ".pkg.tar.gz"] {
+                    let fname = format!("{}-{}-{}{}", pkg.name, pkg.version, pkg.arch, ext);
+                    let dest = Path::new(&cache).join(&fname);
+                    if dest.is_file() {
+                        return Some(dest);
+                    }
+                    // Local-path repos (file:// stripped) are copied;
+                    // remote servers are fetched with curl.
+                    if !url.starts_with("http://") && !url.starts_with("https://") {
+                        let src = Path::new(url).join(&fname);
+                        if src.is_file() && std::fs::copy(&src, &dest).is_ok() {
+                            return Some(dest);
+                        }
+                        continue;
+                    }
+                    let src = format!("{}/{}", url.trim_end_matches('/'), fname);
+                    let ok = Command::new("curl")
+                        .args(["-fL", "--retry", "2", "-sS", "-o"])
+                        .arg(&dest)
+                        .arg(&src)
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false);
+                    if ok {
+                        return Some(dest);
+                    }
+                    let _ = std::fs::remove_file(&dest);
+                }
+            }
+        }
+        None
+    }
+
+    /// Delete an installed package's payload files under `self.root`.
+    fn remove_payload(&self, pkg: &Package) -> Result<()> {
+        for f in &pkg.files {
+            if f.path.components().any(|c| c.as_os_str() == "..") {
+                continue;
+            }
+            let path = self.root.join(&f.path);
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                // Directories fail remove_file; try remove_dir (only
+                // succeeds when empty — matching pacman's behavior of
+                // leaving non-empty dirs behind).
+                Err(_) => {
+                    let _ = std::fs::remove_dir(&path);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1003,7 +1104,7 @@ impl Pacman {
 
         // Install new version
         let package = self.find_package(package_name)?;
-        self.install_package(&package)?;
+        self.install_package(&package, None)?;
 
         Ok(())
     }
@@ -1387,6 +1488,7 @@ mod tests {
         let mut pacman = Pacman::new().unwrap();
         pacman.database =
             crate::database::PackageDatabase::with_path(tmp.path().join("local")).unwrap();
+        pacman.root = tmp.path().join("root");
         let pkg = pacman.install_local(&archive).unwrap();
         assert_eq!(pkg.name, "toolpkg");
         assert_eq!(pkg.version, "1.0-1");
@@ -1410,9 +1512,25 @@ mod tests {
         let mut repo = Repository::new("extra", "file:///extra").unwrap();
         repo.add_package(Package::new("libdep", "2.0"));
         pacman.repositories.insert("extra".to_string(), repo);
+        pacman.root = tmp.path().join("root");
         pacman.install_local(&archive).unwrap();
         assert!(pacman.database.is_installed("appkg"));
         assert!(pacman.database.is_installed("libdep"));
+    }
+
+    #[test]
+    fn install_local_extracts_payload_and_remove_deletes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = write_test_archive(tmp.path(), "payloadpkg", "");
+        let mut pacman = Pacman::new().unwrap();
+        pacman.database =
+            crate::database::PackageDatabase::with_path(tmp.path().join("local")).unwrap();
+        pacman.root = tmp.path().join("root");
+        pacman.install_local(&archive).unwrap();
+        let installed = pacman.root.join("usr/bin/tool");
+        assert!(installed.is_file(), "payload file should exist under root");
+        pacman.remove("payloadpkg").unwrap();
+        assert!(!installed.exists(), "remove should delete payload files");
     }
 
     #[test]

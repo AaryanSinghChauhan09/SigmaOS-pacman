@@ -91,18 +91,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("Files databases synced");
         }
         "install" => {
-            need_args(&args, 3, "install");
-            let needed = args.iter().any(|a| a == "--needed");
-            let pkgs: Vec<&String> = args[2..].iter().filter(|a| *a != "--needed").collect();
-            if pkgs.is_empty() {
-                eprintln!("Usage: sigmaos-pacman install [--needed] <pkg>...");
+            // install [--needed] [--downloadonly] [--root <dir>] <pkg>...
+            let mut needed = false;
+            let mut download_only = false;
+            let mut targets: Vec<String> = Vec::new();
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--needed" => needed = true,
+                    "--downloadonly" => download_only = true,
+                    "--root" => {
+                        i += 1;
+                        pm.root = PathBuf::from(args.get(i).ok_or("install: --root needs a dir")?);
+                    }
+                    a => targets.push(a.to_string()),
+                }
+                i += 1;
+            }
+            pm.download_only = download_only;
+            if targets.is_empty() {
+                eprintln!("Usage: sigmaos-pacman install [--needed] [--downloadonly] [--root <dir>] <pkg>...");
                 process::exit(1);
             }
             // Ensure repo dbs are fresh before resolving repo packages.
             if !pm.repositories.is_empty() {
                 pm.sync()?;
             }
-            for name in &pkgs {
+            for name in &targets {
                 let path = PathBuf::from(name);
                 if sigmaos_pacman::pkgfile::is_package_archive(&path) {
                     // pacman -U: install from a local package archive.
@@ -123,8 +138,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("Installed");
         }
         "remove" => {
-            need_args(&args, 3, "remove");
-            for name in &args[2..] {
+            // remove [--root <dir>] <pkg>...
+            let mut names: Vec<&String> = Vec::new();
+            let mut i = 2;
+            while i < args.len() {
+                if args[i] == "--root" {
+                    i += 1;
+                    pm.root = PathBuf::from(args.get(i).ok_or("remove: --root needs a dir")?);
+                } else {
+                    names.push(&args[i]);
+                }
+                i += 1;
+            }
+            if names.is_empty() {
+                eprintln!("Usage: sigmaos-pacman remove [--root <dir>] <pkg>...");
+                process::exit(1);
+            }
+            for name in names {
                 pm.remove(name)?;
                 println!("Removed {}", name);
             }

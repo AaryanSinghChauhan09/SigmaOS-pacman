@@ -244,6 +244,60 @@ pub fn load_package_archive(archive: &Path) -> Result<Package> {
     Ok(pkg)
 }
 
+/// Extract a package archive's payload into `dest_root`.
+///
+/// Metadata members (`.PKGINFO`, `.INSTALL`, `.MTREE`, `*.sig`, …) are
+/// skipped; every other member is copied under `dest_root` with its
+/// recorded mode. Paths containing `..` are rejected. Returns the
+/// installed [`FileEntry`] list (real sizes and modes).
+pub fn extract_package(archive: &Path, dest_root: &Path) -> Result<Vec<FileEntry>> {
+    let tmp = tempfile::tempdir()?;
+    let tar_path = tmp.path().join("pkg.tar");
+    decompress(archive, &tar_path)?;
+
+    let staging = tmp.path().join("root");
+    fs::create_dir_all(&staging)?;
+    let status = Command::new("tar")
+        .args(["-xf"])
+        .arg(&tar_path)
+        .arg("-C")
+        .arg(&staging)
+        .status()?;
+    if !status.success() {
+        anyhow::bail!("failed to extract {}", archive.display());
+    }
+
+    let entries = collect_files(&staging)?;
+    for entry in &entries {
+        let rel = entry
+            .path
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        if rel.split('/').any(|c| c == "..") {
+            anyhow::bail!("archive member escapes root: {}", entry.path.display());
+        }
+        let src = staging.join(&entry.path);
+        let dst = dest_root.join(&entry.path);
+        let meta = fs::metadata(&src)?;
+        if meta.is_dir() {
+            fs::create_dir_all(&dst)?;
+        } else {
+            if let Some(parent) = dst.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(&src, &dst)?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dst, fs::Permissions::from_mode(entry.mode))?;
+        }
+    }
+    Ok(entries)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
