@@ -13,6 +13,9 @@ use std::process::Command;
 pub struct Repository {
     pub name: String,
     pub url: String,
+    /// Additional `Server` lines from pacman.conf — tried in order
+    /// when the primary url fails (pacman mirror failover).
+    pub mirrors: Vec<String>,
     pub packages: HashMap<String, Package>,
     pub synced: bool,
     pub last_sync: u64,
@@ -24,23 +27,42 @@ impl Repository {
         Ok(Self {
             name: name.to_string(),
             url: url.to_string(),
+            mirrors: Vec::new(),
             packages: HashMap::new(),
             synced: false,
             last_sync: 0,
         })
     }
 
+    /// Add a mirror URL (additional `Server` line for this repo).
+    pub fn add_mirror(&mut self, url: &str) {
+        let url = url.trim();
+        if !url.is_empty() && url != self.url && !self.mirrors.iter().any(|m| m == url) {
+            self.mirrors.push(url.to_string());
+        }
+    }
+
     /// Sync repository
     ///
-    /// If `url` is a local directory, loads pacman `desc` files directly.
-    /// Otherwise downloads `{url}/syncdb.tar.gz` (a tar of per-package
-    /// `desc` files, pacman sync-db layout) via curl and loads it.
+    /// Tries the primary `url` then each mirror in order (pacman
+    /// mirror failover). If a url is a local directory, loads pacman
+    /// `desc` files directly; otherwise downloads
+    /// `{url}/syncdb.tar.gz` via curl and loads it.
     pub fn sync(&mut self) -> Result<()> {
-        let mut loaded = if self.url.starts_with("http://") || self.url.starts_with("https://") {
-            self.sync_remote()?
-        } else {
-            load_db_dir(Path::new(&self.url))?
-        };
+        let mut loaded = None;
+        let mut last_err: Option<anyhow::Error> = None;
+        for url in std::iter::once(&self.url).chain(self.mirrors.iter()) {
+            match self.sync_url(url) {
+                Ok(m) => {
+                    loaded = Some(m);
+                    break;
+                }
+                Err(e) => last_err = Some(e),
+            }
+        }
+        let mut loaded = loaded.ok_or_else(|| {
+            last_err.unwrap_or_else(|| anyhow::anyhow!("repository {} has no servers", self.name))
+        })?;
         for pkg in loaded.values_mut() {
             pkg.repo = self.name.clone();
         }
@@ -52,16 +74,25 @@ impl Repository {
         Ok(())
     }
 
+    /// Sync a single server url (primary or mirror).
+    fn sync_url(&self, url: &str) -> Result<HashMap<String, Package>> {
+        if url.starts_with("http://") || url.starts_with("https://") {
+            self.sync_remote_url(url)
+        } else {
+            load_db_dir(Path::new(url))
+        }
+    }
+
     /// Download `{url}/<file>` and extract it into a temp dir.
     ///
     /// Returns `(temp_root, extract_dir)`; caller removes `temp_root`.
-    fn fetch_db_tarball(&self, file: &str) -> Result<(PathBuf, PathBuf)> {
+    fn fetch_db_tarball(&self, url: &str, file: &str) -> Result<(PathBuf, PathBuf)> {
         let tmp =
             std::env::temp_dir().join(format!("sigmaos-{}-{}", self.name, file.replace('.', "_")));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp)?;
         let tarball = tmp.join(file);
-        let url = format!("{}/{}", self.url.trim_end_matches('/'), file);
+        let url = format!("{}/{}", url.trim_end_matches('/'), file);
         let status = Command::new("curl")
             .args(["-fL", "--retry", "2"])
             .arg(&url)
@@ -88,8 +119,8 @@ impl Repository {
     }
 
     /// Download and unpack the remote sync db tarball.
-    fn sync_remote(&self) -> Result<HashMap<String, Package>> {
-        let (tmp, extract) = self.fetch_db_tarball("syncdb.tar.gz")?;
+    fn sync_remote_url(&self, url: &str) -> Result<HashMap<String, Package>> {
+        let (tmp, extract) = self.fetch_db_tarball(url, "syncdb.tar.gz")?;
         let result = load_db_dir(&extract);
         let _ = std::fs::remove_dir_all(&tmp);
         result
@@ -101,14 +132,33 @@ impl Repository {
     /// `files` entries (local dir) and attaches file lists to the
     /// matching packages already loaded by [`Repository::sync`].
     pub fn sync_files(&mut self) -> Result<()> {
-        let loaded = if self.url.starts_with("http://") || self.url.starts_with("https://") {
-            let (tmp, extract) = self.fetch_db_tarball("files.tar.gz")?;
-            let r = load_files_dir(&extract);
-            let _ = std::fs::remove_dir_all(&tmp);
-            r?
-        } else {
-            load_files_dir(Path::new(&self.url))?
-        };
+        let mut loaded = None;
+        let mut last_err: Option<anyhow::Error> = None;
+        for url in std::iter::once(&self.url).chain(self.mirrors.iter()) {
+            let is_remote = url.starts_with("http://") || url.starts_with("https://");
+            let r = if is_remote {
+                match self.fetch_db_tarball(url, "files.tar.gz") {
+                    Ok((tmp, extract)) => {
+                        let r = load_files_dir(&extract);
+                        let _ = std::fs::remove_dir_all(&tmp);
+                        r
+                    }
+                    Err(e) => Err(e),
+                }
+            } else {
+                load_files_dir(Path::new(url))
+            };
+            match r {
+                Ok(m) => {
+                    loaded = Some(m);
+                    break;
+                }
+                Err(e) => last_err = Some(e),
+            }
+        }
+        let loaded = loaded.ok_or_else(|| {
+            last_err.unwrap_or_else(|| anyhow::anyhow!("repository {} has no servers", self.name))
+        })?;
         for (name, files) in loaded {
             if let Some(pkg) = self.packages.get_mut(&name) {
                 pkg.files = files;

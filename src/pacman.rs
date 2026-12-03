@@ -796,9 +796,16 @@ impl Pacman {
                         .strip_prefix("file://localhost")
                         .or_else(|| url.strip_prefix("file://"))
                         .unwrap_or(url);
-                    if !url.is_empty() && !self.repositories.contains_key(&section) {
+                    if url.is_empty() {
+                        continue;
+                    }
+                    if !self.repositories.contains_key(&section) {
                         self.add_repo(&section, url)?;
                         count += 1;
+                    } else if let Some(repo) = self.repositories.get_mut(&section) {
+                        // Additional Server lines are mirrors (pacman
+                        // tries them in order on sync failure).
+                        repo.add_mirror(url);
                     }
                 }
             }
@@ -1276,6 +1283,31 @@ mod tests {
         assert_eq!(pacman.repositories["extra"].url, "/srv/repo");
         // options section must not register a repo
         assert!(!pacman.repositories.contains_key("options"));
+        // second Server line for [core] is registered as a mirror
+        assert_eq!(
+            pacman.repositories["core"].mirrors,
+            vec!["https://mirror2.example/core".to_string()]
+        );
+    }
+
+    #[test]
+    fn sync_falls_back_to_mirror() {
+        // Arrange: repo whose primary url is missing but whose mirror
+        // is a valid local db dir.
+        let tmp = tempfile::tempdir().unwrap();
+        let good = tmp.path().join("good");
+        std::fs::create_dir_all(good.join("foo")).unwrap();
+        std::fs::write(
+            good.join("foo").join("desc"),
+            "%NAME%\nfoo\n%VERSION%\n1.0-1\n%DESC%\nd\n%ARCH%\nx86_64\n",
+        )
+        .unwrap();
+        let mut repo = Repository::new("core", "/nonexistent-primary").unwrap();
+        repo.add_mirror(good.to_str().unwrap());
+        // Act
+        repo.sync().unwrap();
+        // Assert
+        assert!(repo.get_package("foo").is_some());
     }
 
     #[test]
