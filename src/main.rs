@@ -98,6 +98,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     match args[1].as_str() {
+        "--help" | "-h" | "help" => usage(),
+        "--version" | "-V" | "version" => {
+            println!("sigmaos-pacman {}", env!("CARGO_PKG_VERSION"));
+        }
         "sync" => {
             pm.sync()?;
             println!("Synced");
@@ -110,12 +114,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // install [--needed] [--downloadonly] [--root <dir>] <pkg>...
             let mut needed = false;
             let mut download_only = false;
+            let mut asdeps = false;
+            let mut asexplicit = false;
             let mut targets: Vec<String> = Vec::new();
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
                     "--needed" => needed = true,
                     "--downloadonly" => download_only = true,
+                    "--asdeps" => asdeps = true,
+                    "--asexplicit" => asexplicit = true,
                     "--root" => {
                         i += 1;
                         pm.root = PathBuf::from(args.get(i).ok_or("install: --root needs a dir")?);
@@ -133,6 +141,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if !pm.repositories.is_empty() {
                 pm.sync()?;
             }
+            let reason = if asdeps {
+                Some(InstallReason::Depend)
+            } else if asexplicit {
+                Some(InstallReason::Install)
+            } else {
+                None
+            };
             for name in &targets {
                 let path = PathBuf::from(name.as_str());
                 // pacman -S <group>: a target matching a repo group
@@ -142,6 +157,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     println!("Installing group {}", name);
                     pm.install_group(name)?;
+                    if let Some(r) = reason {
+                        let members: Vec<String> = pm
+                            .groups
+                            .get(name.as_str())
+                            .map(|g| g.packages.clone())
+                            .unwrap_or_default();
+                        for m in &members {
+                            let _ = pm.set_install_reason(m, r);
+                        }
+                    }
                     continue;
                 }
                 if sigmaos_pacman::pkgfile::is_package_archive(&path) {
@@ -149,15 +174,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     println!("Installing {}", name);
                     let pkg = pm.install_local(&path)?;
                     println!("Installed {} {}", pkg.name, pkg.version);
+                    if let Some(r) = reason {
+                        let _ = pm.set_install_reason(&pkg.name, r);
+                    }
                 } else if needed {
                     if pm.install_with_deps_needed(name)? {
                         println!("Installed {}", name);
+                        if let Some(r) = reason {
+                            let _ = pm.set_install_reason(name, r);
+                        }
                     } else {
                         println!("{} is up to date -- skipping", name);
                     }
                 } else {
                     println!("Installing {}", name);
                     pm.install_with_deps(name)?;
+                    if let Some(r) = reason {
+                        let _ = pm.set_install_reason(name, r);
+                    }
                 }
             }
             println!("Installed");
