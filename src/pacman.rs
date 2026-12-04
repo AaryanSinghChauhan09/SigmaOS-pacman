@@ -78,7 +78,9 @@ impl Pacman {
 
     /// Sync repositories
     pub fn sync(&mut self) -> Result<()> {
+        let sig_level = self.config.get_or_default("SigLevel", "Optional");
         for repo in self.repositories.values_mut() {
+            repo.sig_level = sig_level.clone();
             repo.sync()?;
         }
         // Merge per-repo group definitions for -Sg/-Qg/IgnoreGroup.
@@ -792,7 +794,9 @@ impl Pacman {
     /// Requires repositories to be synced first so file lists can be
     /// attached to the loaded packages.
     pub fn sync_files(&mut self) -> Result<()> {
+        let sig_level = self.config.get_or_default("SigLevel", "Optional");
         for repo in self.repositories.values_mut() {
+            repo.sig_level = sig_level.clone();
             repo.sync_files()?;
         }
         Ok(())
@@ -853,6 +857,7 @@ impl Pacman {
                         "ignorepkg" => Some("IgnorePkg"),
                         "holdpkg" => Some("HoldPkg"),
                         "ignoregroup" => Some("IgnoreGroup"),
+                        "siglevel" => Some("SigLevel"),
                         _ => None,
                     };
                     if let Some(c) = canon {
@@ -1231,15 +1236,19 @@ impl Pacman {
     /// present-but-invalid signature so the caller tries the next mirror.
     /// Skipped entirely when `SIGMAOS_PACMAN_NOSIG` is set.
     fn verify_payload_sig(&self, url: &str, dest: &Path, fname: &str, repo: &str) -> bool {
-        if std::env::var_os("SIGMAOS_PACMAN_NOSIG").is_some() {
+        let level = self.config.get_or_default("SigLevel", "Optional");
+        if std::env::var_os("SIGMAOS_PACMAN_NOSIG").is_some()
+            || crate::repository::sig_level_never(&level)
+        {
             return true;
         }
+        let required = crate::repository::sig_level_pkg_required(&level);
         let base = if url.starts_with("http://") || url.starts_with("https://") {
             url.trim_end_matches('/').to_string()
         } else {
             format!("file://{}", url.trim_end_matches('/'))
         };
-        match crate::repository::verify_optional_signature(&base, dest, fname, repo) {
+        match crate::repository::verify_optional_signature(&base, dest, fname, repo, required) {
             Ok(()) => true,
             Err(e) => {
                 eprintln!("warning: {e}");

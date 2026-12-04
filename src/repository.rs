@@ -20,6 +20,8 @@ pub struct Repository {
     pub packages: HashMap<String, Package>,
     /// Package groups from the repo's `groups` db file (pacman -Sg).
     pub groups: HashMap<String, PackageGroup>,
+    /// pacman.conf `SigLevel` value governing db signature checks.
+    pub sig_level: String,
     pub synced: bool,
     pub last_sync: u64,
 }
@@ -33,6 +35,9 @@ impl Repository {
             mirrors: Vec::new(),
             packages: HashMap::new(),
             groups: HashMap::new(),
+            // Permissive default: verify signatures when published,
+            // never require them. pacman.conf SigLevel overrides this.
+            sig_level: "Optional".to_string(),
             synced: false,
             last_sync: 0,
         })
@@ -114,10 +119,17 @@ impl Repository {
         // Verify the detached signature when the repo publishes one and a
         // keyring is available (pacman SigLevel parity). A present-but-bad
         // signature is a hard failure (triggers mirror failover); a
-        // missing .sig or missing keyring only warns. SIGMAOS_PACMAN_NOSIG=1
-        // disables verification entirely.
-        if std::env::var_os("SIGMAOS_PACMAN_NOSIG").is_none() {
-            verify_db_signature(url, &tarball, file, &self.name)?;
+        // missing .sig only fails when SigLevel requires it.
+        // SIGMAOS_PACMAN_NOSIG=1 or SigLevel=Never disables verification.
+        let level = self.sig_level.as_str();
+        if std::env::var_os("SIGMAOS_PACMAN_NOSIG").is_none() && !sig_level_never(level) {
+            verify_db_signature(
+                url,
+                &tarball,
+                file,
+                &self.name,
+                sig_level_db_required(level),
+            )?;
         }
         let extract = tmp.join("db");
         std::fs::create_dir_all(&extract)?;
@@ -250,30 +262,58 @@ fn gnupg_homes() -> Vec<PathBuf> {
     homes
 }
 
-/// Download `{base}/{file}.sig` and verify `tarball` against it with gpg.
-///
-/// - No `.sig` published or no keyring → warn and allow (unsigned repos
-///   like local mirrors remain usable).
-/// - `.sig` present but verification fails → hard error so the caller's
-///   mirror failover tries the next server.
-pub(crate) fn verify_db_signature(
-    base_url: &str,
-    tarball: &Path,
-    file: &str,
-    repo: &str,
-) -> Result<()> {
-    verify_detached_signature(base_url, tarball, file, repo, true)
-}
-
 /// `warn_missing=false` stays silent when no `.sig` is published — used
 /// for package payloads where unsigned archives are common.
+/// `required=true` turns a missing signature (or missing keyring) into
+/// a hard error, matching pacman `SigLevel = ... Required`.
 pub(crate) fn verify_optional_signature(
     base_url: &str,
     tarball: &Path,
     file: &str,
     repo: &str,
+    required: bool,
 ) -> Result<()> {
-    verify_detached_signature(base_url, tarball, file, repo, false)
+    verify_detached_signature(base_url, tarball, file, repo, false, required)
+}
+
+/// Same as [`verify_optional_signature`] but warns on missing sigs —
+/// used for repo databases.
+pub(crate) fn verify_db_signature(
+    base_url: &str,
+    tarball: &Path,
+    file: &str,
+    repo: &str,
+    required: bool,
+) -> Result<()> {
+    verify_detached_signature(base_url, tarball, file, repo, !required, required)
+}
+
+/// True when a pacman `SigLevel` value disables verification entirely.
+pub(crate) fn sig_level_never(level: &str) -> bool {
+    level
+        .split_whitespace()
+        .any(|t| t.eq_ignore_ascii_case("never"))
+}
+
+/// Whether `SigLevel` requires a *database* signature. `DatabaseRequired`
+/// or a bare `Required` (without `DatabaseOptional`) counts.
+pub(crate) fn sig_level_db_required(level: &str) -> bool {
+    let has = |tok: &str| {
+        level
+            .split_whitespace()
+            .any(|t| t.eq_ignore_ascii_case(tok))
+    };
+    has("DatabaseRequired") || (has("Required") && !has("DatabaseOptional"))
+}
+
+/// Whether `SigLevel` requires a *package* signature.
+pub(crate) fn sig_level_pkg_required(level: &str) -> bool {
+    let has = |tok: &str| {
+        level
+            .split_whitespace()
+            .any(|t| t.eq_ignore_ascii_case(tok))
+    };
+    has("PackageRequired") || (has("Required") && !has("PackageOptional"))
 }
 
 fn verify_detached_signature(
@@ -282,6 +322,7 @@ fn verify_detached_signature(
     file: &str,
     repo: &str,
     warn_missing: bool,
+    required: bool,
 ) -> Result<()> {
     let sig_url = format!("{}/{}.sig", base_url.trim_end_matches('/'), file);
     let sig_tmp = tarball.with_file_name(format!("{file}.sig"));
@@ -293,9 +334,16 @@ fn verify_detached_signature(
         .unwrap_or(false);
     if !fetched || !sig_tmp.is_file() {
         let _ = std::fs::remove_file(&sig_tmp);
+        if required {
+            anyhow::bail!(
+                "repository {}: required signature missing for {}",
+                repo,
+                file
+            );
+        }
         if warn_missing {
             eprintln!(
-                "warning: repository {}: no signature for {} (unsigned db)",
+                "warning: repository {}: no signature for {} (unsigned)",
                 repo, file
             );
         }
@@ -303,11 +351,18 @@ fn verify_detached_signature(
     }
     let gnupg = gnupg_homes().into_iter().find(|h| h.is_dir());
     let Some(gnupg) = gnupg else {
+        let _ = std::fs::remove_file(&sig_tmp);
+        if required {
+            anyhow::bail!(
+                "repository {}: {}.sig present but no pacman keyring found",
+                repo,
+                file
+            );
+        }
         eprintln!(
             "warning: repository {}: {}.sig present but no pacman keyring found — skipping verification",
             repo, file
         );
-        let _ = std::fs::remove_file(&sig_tmp);
         return Ok(());
     };
     let status = Command::new("gpg")
