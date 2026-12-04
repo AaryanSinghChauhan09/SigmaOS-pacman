@@ -256,7 +256,33 @@ fn gnupg_homes() -> Vec<PathBuf> {
 ///   like local mirrors remain usable).
 /// - `.sig` present but verification fails → hard error so the caller's
 ///   mirror failover tries the next server.
-fn verify_db_signature(base_url: &str, tarball: &Path, file: &str, repo: &str) -> Result<()> {
+pub(crate) fn verify_db_signature(
+    base_url: &str,
+    tarball: &Path,
+    file: &str,
+    repo: &str,
+) -> Result<()> {
+    verify_detached_signature(base_url, tarball, file, repo, true)
+}
+
+/// `warn_missing=false` stays silent when no `.sig` is published — used
+/// for package payloads where unsigned archives are common.
+pub(crate) fn verify_optional_signature(
+    base_url: &str,
+    tarball: &Path,
+    file: &str,
+    repo: &str,
+) -> Result<()> {
+    verify_detached_signature(base_url, tarball, file, repo, false)
+}
+
+fn verify_detached_signature(
+    base_url: &str,
+    tarball: &Path,
+    file: &str,
+    repo: &str,
+    warn_missing: bool,
+) -> Result<()> {
     let sig_url = format!("{}/{}.sig", base_url.trim_end_matches('/'), file);
     let sig_tmp = tarball.with_file_name(format!("{file}.sig"));
     let fetched = Command::new("curl")
@@ -267,10 +293,12 @@ fn verify_db_signature(base_url: &str, tarball: &Path, file: &str, repo: &str) -
         .unwrap_or(false);
     if !fetched || !sig_tmp.is_file() {
         let _ = std::fs::remove_file(&sig_tmp);
-        eprintln!(
-            "warning: repository {}: no signature for {} (unsigned db)",
-            repo, file
-        );
+        if warn_missing {
+            eprintln!(
+                "warning: repository {}: no signature for {} (unsigned db)",
+                repo, file
+            );
+        }
         return Ok(());
     }
     let gnupg = gnupg_homes().into_iter().find(|h| h.is_dir());

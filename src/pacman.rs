@@ -1200,7 +1200,11 @@ impl Pacman {
                     if !url.starts_with("http://") && !url.starts_with("https://") {
                         let src = Path::new(url).join(&fname);
                         if src.is_file() && std::fs::copy(&src, &dest).is_ok() {
-                            return Some(dest);
+                            if self.verify_payload_sig(url, &dest, &fname, &repo.name) {
+                                return Some(dest);
+                            }
+                            let _ = std::fs::remove_file(&dest);
+                            continue;
                         }
                         continue;
                     }
@@ -1212,7 +1216,7 @@ impl Pacman {
                         .status()
                         .map(|s| s.success())
                         .unwrap_or(false);
-                    if ok {
+                    if ok && self.verify_payload_sig(url, &dest, &fname, &repo.name) {
                         return Some(dest);
                     }
                     let _ = std::fs::remove_file(&dest);
@@ -1220,6 +1224,28 @@ impl Pacman {
             }
         }
         None
+    }
+
+    /// Verify a downloaded package archive's detached `.sig` when one is
+    /// published (pacman package signature checking). Returns false on a
+    /// present-but-invalid signature so the caller tries the next mirror.
+    /// Skipped entirely when `SIGMAOS_PACMAN_NOSIG` is set.
+    fn verify_payload_sig(&self, url: &str, dest: &Path, fname: &str, repo: &str) -> bool {
+        if std::env::var_os("SIGMAOS_PACMAN_NOSIG").is_some() {
+            return true;
+        }
+        let base = if url.starts_with("http://") || url.starts_with("https://") {
+            url.trim_end_matches('/').to_string()
+        } else {
+            format!("file://{}", url.trim_end_matches('/'))
+        };
+        match crate::repository::verify_optional_signature(&base, dest, fname, repo) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("warning: {e}");
+                false
+            }
+        }
     }
 
     /// Delete an installed package's payload files under `self.root`.
