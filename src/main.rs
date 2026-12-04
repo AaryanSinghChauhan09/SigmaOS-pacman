@@ -66,9 +66,213 @@ fn fmt_pkg(p: &Package) -> String {
     format!("{} {} ({})", p.name, p.version, p.repo)
 }
 
+/// Extract a `--print <fmt>` pair from argv (pacman --print parity).
+fn print_fmt_arg(args: &[String]) -> Option<String> {
+    args.windows(2)
+        .find(|w| w[0] == "--print")
+        .map(|w| w[1].clone())
+}
+
+/// Format a package: custom printfmt when `--print` given, else
+/// pacman-style `name version`.
+fn print_pkg(p: &Package, fmt: Option<&str>) -> String {
+    match fmt {
+        Some(f) => printfmt::format_package(p, f),
+        None => format!("{} {}", p.name, p.version),
+    }
+}
+
+/// Translate pacman-style flag invocations (`-Syu`, `-Qe`, `-Ss foo`,
+/// `-D --asdeps pkg`) into sigmaos-pacman word subcommands so flag-based
+/// callers and scripts work unchanged. Args are returned unmodified when
+/// the first operand is not a single-dash operation.
+fn translate_pacman_flags(args: Vec<String>) -> Vec<String> {
+    if args.len() < 2 {
+        return args;
+    }
+    let op = args[1].clone();
+    if !op.starts_with('-') || op.starts_with("--") {
+        return args;
+    }
+    let flags: Vec<char> = op[1..].chars().collect();
+    let has = |c: char| flags.contains(&c);
+    let rest = &args[2..];
+
+    // Split positionals from pacman global/operation flags.
+    let mut pos: Vec<String> = Vec::new();
+    let mut extra: Vec<String> = Vec::new();
+    let mut print_fmt: Option<String> = None;
+    let mut i = 0;
+    while i < rest.len() {
+        let a = rest[i].as_str();
+        match a {
+            "--noconfirm" | "--noprogressbar" | "--ask" | "--debug" | "--color" | "--verbose"
+            | "--quiet" => {}
+            "--needed" | "--downloadonly" | "--asdeps" | "--asexplicit" => {
+                extra.push(a.to_string())
+            }
+            "--print" => {
+                if let Some(f) = rest.get(i + 1) {
+                    print_fmt = Some(f.clone());
+                    i += 1;
+                }
+            }
+            "--root" => {
+                if let Some(d) = rest.get(i + 1) {
+                    extra.push("--root".into());
+                    extra.push(d.clone());
+                    i += 1;
+                }
+            }
+            // Flags taking a value we don't model — skip both tokens.
+            "--dbpath" | "--arch" | "--cachedir" | "--logfile" | "--config"
+            | "--assume-installed" | "--ignore" | "--ignoregroup" => {
+                i += 1;
+            }
+            s if s.starts_with('-') => {}
+            _ => pos.push(a.to_string()),
+        }
+        i += 1;
+    }
+    // `-q` asks for machine-readable name-only output on query ops.
+    let quiet = has('q');
+    let mut out = vec![args[0].clone()];
+    // Append `--print <fmt>` to `out` when a format was given, or `%n`
+    // when the op was quiet (`-q`).
+    let push_print = |out: &mut Vec<String>, default_n: bool| {
+        if let Some(f) = &print_fmt {
+            out.push("--print".into());
+            out.push(f.clone());
+        } else if quiet && default_n {
+            out.push("--print".into());
+            out.push("%n".into());
+        }
+    };
+
+    if has('S') {
+        if has('u') {
+            // -Syu / -Syyu: full system upgrade.
+            out.push("update".into());
+        } else if has('s') {
+            out.push("search".into());
+            push_print(&mut out, false);
+            out.extend(pos);
+        } else if has('i') {
+            out.push("info".into());
+            push_print(&mut out, false);
+            out.extend(pos);
+        } else if has('g') {
+            if let Some(g) = pos.first() {
+                out.push("group".into());
+                out.push(g.clone());
+            } else {
+                out.push("groups".into());
+            }
+        } else if has('c') {
+            out.push("clean".into());
+        } else {
+            // -S / -Sy / -Sw: install already syncs dbs first.
+            out.push("install".into());
+            out.extend(extra);
+            out.extend(pos);
+        }
+    } else if has('R') {
+        out.push(if has('s') { "removedeps" } else { "remove" }.into());
+        out.extend(pos);
+    } else if has('Q') {
+        if has('k') {
+            out.push("verify".into());
+            out.extend(pos);
+        } else if has('i') {
+            out.push("qi".into());
+            out.extend(pos.into_iter().take(1));
+        } else if has('e') {
+            out.push("explicit".into());
+            push_print(&mut out, true);
+        } else if has('t') {
+            out.push("orphans".into());
+            push_print(&mut out, true);
+        } else if has('d') {
+            out.push("deps".into());
+            push_print(&mut out, true);
+        } else if has('m') {
+            out.push("foreign".into());
+            push_print(&mut out, true);
+        } else if has('l') {
+            out.push("files".into());
+            out.extend(pos.into_iter().take(1));
+        } else if has('o') {
+            out.push("owns".into());
+            out.extend(pos.into_iter().take(1));
+        } else if has('g') {
+            out.push("groups".into());
+        } else {
+            // -Q / -Qq / -Qs: installed package listing.
+            out.push("list".into());
+            push_print(&mut out, true);
+            out.extend(pos);
+        }
+    } else if has('D') {
+        // pacman -D --asdeps/--asexplicit <pkg>
+        let reason = if extra.iter().any(|e| e == "--asdeps") {
+            Some("depend")
+        } else if extra.iter().any(|e| e == "--asexplicit") {
+            Some("install")
+        } else {
+            None
+        };
+        match (reason, pos.first()) {
+            (Some(r), Some(p)) => {
+                out.push("reason".into());
+                out.push(p.clone());
+                out.push(r.into());
+            }
+            _ => {
+                eprintln!("sigmaos-pacman: unsupported -D operation (use --asdeps/--asexplicit)");
+                process::exit(1);
+            }
+        }
+    } else if has('T') {
+        out.push("check".into());
+        out.extend(pos);
+    } else if has('F') {
+        if has('y') {
+            out.push("syncfiles".into());
+        } else if has('i') {
+            out.push("info".into());
+            out.extend(pos);
+        } else {
+            out.push("owns".into());
+            out.extend(pos.into_iter().take(1));
+        }
+    } else if has('W') {
+        out.push("pkgfile".into());
+        if has('l') {
+            out.push("--files".into());
+        }
+        out.extend(pos);
+    } else if has('U') {
+        // -U <archive>: install already auto-detects package archives.
+        out.push("install".into());
+        out.extend(extra);
+        out.extend(pos);
+    } else if has('G') {
+        out.push("groups".into());
+    } else if has('V') {
+        out.push("version".into());
+    } else if has('h') {
+        out.push("help".into());
+    } else {
+        return args;
+    }
+    out
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // pacman accepts `--` as end-of-options; drop it everywhere.
     let args: Vec<String> = std::env::args().filter(|a| a != "--").collect();
+    // pacman flag-style compat: -Syu/-Qe/-D --asdeps/... → subcommands.
+    let args = translate_pacman_flags(args);
     if args.len() < 2 {
         usage();
     }
@@ -378,6 +582,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "foreign" => {
             // Installed packages with no matching repo package.
+            let print = print_fmt_arg(&args);
             let repo_names: std::collections::HashSet<String> = pm
                 .repositories
                 .values()
@@ -385,27 +590,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .collect();
             for p in pm.list_installed()? {
                 if !repo_names.contains(&p.name) {
-                    println!("{} {}", p.name, p.version);
+                    println!("{}", print_pkg(&p, print.as_deref()));
                 }
             }
         }
         "explicit" => {
+            let print = print_fmt_arg(&args);
             for p in pm.list_explicit()? {
-                println!("{} {}", p.name, p.version);
+                println!("{}", print_pkg(&p, print.as_deref()));
             }
         }
         "deps" => {
+            let print = print_fmt_arg(&args);
             for p in pm.list_deps()? {
-                println!("{} {}", p.name, p.version);
+                println!("{}", print_pkg(&p, print.as_deref()));
             }
         }
         "orphans" => {
+            let print = print_fmt_arg(&args);
             let orphans = pm.orphaned_packages()?;
             if orphans.is_empty() {
                 println!("No orphaned packages");
             } else {
                 for p in orphans {
-                    println!("{} {}", p.name, p.version);
+                    println!("{}", print_pkg(&p, print.as_deref()));
                 }
             }
         }
