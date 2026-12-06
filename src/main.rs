@@ -499,6 +499,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("Description : {}", p.description);
                 println!("URL         : {}", p.url);
                 println!("License     : {}", p.license);
+                let groups: Vec<String> = pm
+                    .groups
+                    .iter()
+                    .filter(|(_, g)| g.packages.iter().any(|m| m == &p.name))
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                if !groups.is_empty() {
+                    println!("Groups      : {}", groups.join(" "));
+                }
                 println!("Depends     : {}", p.depends.join(" "));
                 // pacman -Qi "Required By": reverse deps from the localdb
                 // (only meaningful for installed packages).
