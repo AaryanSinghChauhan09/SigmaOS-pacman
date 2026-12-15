@@ -24,35 +24,16 @@ fn conf_path() -> PathBuf {
         })
 }
 
+const USAGE: &str = "Usage: sigmaos-pacman <command> [args]";
+
 fn usage() -> ! {
-    eprintln!("Usage: sigmaos-pacman <command> [args]");
-    eprintln!("Commands:");
-    eprintln!("  sync                  Sync all repository databases");
-    eprintln!("  syncfiles             Sync files databases (pacman -Fy)");
-    eprintln!("  install [--needed] <pkg>...   Install packages with dependencies");
-    eprintln!("  remove <pkg>...       Remove packages");
-    eprintln!("  removedeps <pkg>...   Remove packages and unneeded deps (pacman -Rs)");
-    eprintln!("  update                Sync and upgrade all packages");
-    eprintln!("  checkupdates          List pending updates without installing");
-    eprintln!("  search <query>        Search repositories and installed packages");
-    eprintln!("  info <pkg>            Show package details");
-    eprintln!("  list [query]          List installed packages");
-    eprintln!("  files <pkg>           List files owned by an installed package");
-    eprintln!("  owns <path>           Find packages owning a file (pacman -F)");
-    eprintln!("  foreign               List packages not from any repository");
-    eprintln!("  explicit              List explicitly installed packages (-Qe)");
-    eprintln!("  deps                  List dependency-installed packages (-Qd)");
-    eprintln!("  orphans               List orphaned dependencies (-Qtd)");
-    eprintln!("  groups                List repo package groups (-Sg)");
-    eprintln!("  group <name>          Show group members");
-    eprintln!("  reason <pkg> <install|depend>   Set install reason (pacman -D)");
-    eprintln!("  check <pkg|dep>...    Check dependency satisfiability (pacman -T)");
-    eprintln!("  verify [pkg]          Verify installed file integrity (-Qk)");
-    eprintln!("  clean [all]           Remove cached package archives (-Sc/-Scc)");
-    eprintln!("  pkgfile [--files] <archive>   Inspect a .pkg.tar.* file (pacman -W)");
-    eprintln!("  installed <pkg>       Check if a package is installed (pacman -Q)");
-    eprintln!("  qi <pkg>              Installed package info, pacman -Qi format");
-    process::exit(1);
+    eprintln!("{USAGE}");
+    std::process::exit(2);
+}
+
+fn help() -> ! {
+    println!("{USAGE}");
+    std::process::exit(0);
 }
 
 fn need_args(args: &[String], n: usize, cmd: &str) {
@@ -302,7 +283,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     match args[1].as_str() {
-        "--help" | "-h" | "help" => usage(),
+        "--help" | "-h" | "help" => help(),
         "--version" | "-V" | "version" => {
             println!("sigmaos-pacman {}", env!("CARGO_PKG_VERSION"));
         }
