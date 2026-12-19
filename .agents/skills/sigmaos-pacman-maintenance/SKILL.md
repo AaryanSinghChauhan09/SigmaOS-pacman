@@ -1,6 +1,6 @@
 ---
 name: sigmaos-pacman-maintenance
-description: Maintain SigmaOS-pacman (sigmaos): Universal Pacman wrapper for SigmaOS. Delegates to the system's pacman while tracking installs in the SigmaOS solver DB. Supports install, remove, and search actions. Generates /etc/pacman.d/sigmaos.conf with core/extra mirrors if needed.
+description: "Maintain SigmaOS-pacman (sigmaos): Universal Pacman wrapper for SigmaOS. Delegates to the system's pacman while tracking installs in the SigmaOS solver DB. Supports install, remove, and search actions. Generates /etc/pacman.d/sigmaos.conf with core/extra mirrors if needed."
 ---
 
 # SigmaOS-pacman Maintenance & Parity Skill
