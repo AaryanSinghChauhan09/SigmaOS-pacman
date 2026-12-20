@@ -25,4 +25,8 @@ status = "Stable"
 test_evidence = "Wrapper scripts tested on target distro"
 next_milestone = "Integration with sigmaos-pm dispatcher"
 
+[swap]
+category = "package-manager"
+variant = "SigmaOS-pacman"
+
 # ---
