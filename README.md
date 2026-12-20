@@ -44,7 +44,44 @@ sigmaos-pacman clean
 
 # Sync package databases
 sigmaos-pacman sync
+
+# List pending updates from synced databases
+sigmaos-pacman checkupdates
+
+# List packages installed as dependencies
+sigmaos-pacman deps
+
+# List explicitly-installed packages
+sigmaos-pacman explicit
+
+# List orphaned dependencies
+sigmaos-pacman orphans
+
+# Mark a package's install reason (install|depend)
+sigmaos-pacman reason <package> <install|depend>
+
+# Find which package owns a file (syncs file databases first)
+sigmaos-pacman owns <path>
+
+# Inspect a package archive (.pkg.tar.*); --files lists contents
+sigmaos-pacman pkgfile [--files] <archive>
+
+# Verify installed package file integrity
+sigmaos-pacman verify [package]
+
+# Show installed package info (pacman -Qi style)
+sigmaos-pacman qi <package>
+
+# Check whether a package is installed (pacman -Q style)
+sigmaos-pacman installed <package>
 ```
+
+Install/remove accept `--needed`, `--downloadonly`, `--asdeps`,
+`--asexplicit`, and `--root <dir>`; `list`, `explicit`, `deps`, and
+`orphans` accept pacman-style `--print` format strings. `syncfiles`
+refreshes the file databases used by `owns`, `groups`/`group` manage
+package groups, and `removedeps` removes a package plus its unneeded
+dependencies.
 
 ## Integration
 
