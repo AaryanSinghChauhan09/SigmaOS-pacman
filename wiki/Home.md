@@ -4,7 +4,7 @@ Universal Pacman wrapper for SigmaOS. Delegates to the system's pacman while tra
 
 ## Overview
 
-`SigmaOS-pacman` is a SigmaOS component repository. It follows the fleet-wide
+`SigmaOS-pacman` — Universal Pacman wrapper for SigmaOS. Delegates to the system's pacman while tracking installs in the SigmaOS solver DB. Supports install, remove, and search actions. Generates /etc/pacman.d/sigmaos.conf with core/extra mirrors if needed. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 
