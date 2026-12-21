@@ -4,7 +4,7 @@ Universal Pacman wrapper for SigmaOS. Delegates to the system's pacman while tra
 
 ## Component contract
 
-- **Provides:** package_manager
+- **Provides:** `package_manager`
 - **Maturity:** Stable
 
 ## Engineering principles
