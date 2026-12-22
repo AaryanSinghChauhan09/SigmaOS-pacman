@@ -5,7 +5,7 @@
 [component]
 name = "sigmaos-pacman"
 kind = "package_manager"
-version = "1.0.0"
+version = "0.1.0"
 format = "arch-pkg"
 id = "sigmaos-pacman"
 license = "GPL-3.0-or-later"
