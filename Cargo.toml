@@ -3,7 +3,7 @@ name = "sigmaos_pacman"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "SigmaOS native package manager engine and CLI"
+description = "Universal Pacman wrapper for SigmaOS. Delegates to the system's pacman while tracking installs in the SigmaOS solver DB. Supports install, remove, and search actions. Generates /etc/pacman.d/sigmaos.conf with core/extra mirrors if needed."
 
 [lib]
 name = "sigmaos_pacman"
