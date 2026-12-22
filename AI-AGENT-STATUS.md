@@ -11,8 +11,8 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 - **Implementation:** Rust — 16 source file(s), ~5844 LOC + 1 shell script(s), ~77 LOC
 - **Language:** rust · **Maturity:** Stable
 - **Tests:** `tests/` present · **CI workflows:** 4
-- **Last commit:** docs(status): add generated What's-next block (maturity + milestone) (2026-12-21)
-- **Working tree:** 1 uncommitted change(s)
+- **Last commit:** fix: align COMPONENT.toml version with crate version 0.1.0 (2026-12-22)
+- **Working tree:** clean
 
 ## Connection status
 
