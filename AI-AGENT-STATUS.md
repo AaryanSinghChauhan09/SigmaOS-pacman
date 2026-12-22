@@ -8,10 +8,10 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 
 - **Component:** SigmaOS-pacman
 - **Description:** Universal Pacman wrapper for SigmaOS. Delegates to the system's pacman while tracking installs in the SigmaOS solver DB. Supports install, remove, and search actions. Generates /etc/pacman.d/sigmaos.conf with core/extra mirrors if needed.
-- **Implementation:** Rust — 16 source file(s), ~5844 LOC + 1 shell script(s), ~77 LOC
+- **Implementation:** Rust — 16 source file(s), ~5844 LOC + 1 shell script(s), ~78 LOC
 - **Language:** rust · **Maturity:** Stable
 - **Tests:** `tests/` present · **CI workflows:** 4
-- **Last commit:** fix: align COMPONENT.toml version with crate version 0.1.0 (2026-12-22)
+- **Last commit:** fix: define root before repo_of so check resolves deps under set -u (2026-12-22)
 - **Working tree:** clean
 
 ## Connection status
