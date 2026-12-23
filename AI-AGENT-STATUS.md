@@ -11,7 +11,7 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 - **Implementation:** Rust — 16 source file(s), ~5844 LOC + 1 shell script(s), ~78 LOC
 - **Language:** rust · **Maturity:** Stable
 - **Tests:** `tests/` present · **CI workflows:** 4
-- **Last commit:** docs(status): add Debian-track readiness section (2026-12-23)
+- **Last commit:** chore(manifest): backfill language field (2026-12-23)
 - **Working tree:** clean
 
 ## Connection status
