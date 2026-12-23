@@ -3,7 +3,7 @@
 # ---
 
 [component]
-name = "sigmaos-pacman"
+name = "SigmaOS-pacman"
 kind = "package_manager"
 version = "0.1.0"
 format = "arch-pkg"
