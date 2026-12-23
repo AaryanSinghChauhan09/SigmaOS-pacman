@@ -64,6 +64,14 @@ Architectural and reliability patterns inspired by mature open-source components
 2. Enforce cryptographic signature + SHA-256/BLAKE3 manifest verification across all build and install pipelines.
 3. Wire reproducible chroot/container builds and QEMU boot/install smoke tests into CI.
 
+### 4.3 Debian-Track Readiness (Debian/Mint-style stability)
+
+This component wraps Arch `pacman`; the Debian track uses `apt`/`dpkg` instead:
+
+1. **Track dispatch** — `SigmaOS-pm` selects the native backend per host (`apt` on Debian trixie, `pacman` on Arch). Keep `sigmaos-pacman`'s solver-DB tracking semantics aligned with `SigmaOS-apt`/`SigmaOS-dpkg` so install records are portable across tracks.
+2. **Debian coexistence** — the Debian live image does not ship pacman; do not add hard pacman dependencies to shared code paths. Dual-track wrappers should degrade gracefully (probe backend, fall back via `sigmaos-pm`).
+3. **Parity upkeep** — mirror DB/lockfile/transaction semantics against Debian `apt`/`dpkg` behavior (atomic dpkg transactions, `apt` solver marks) where the SigmaOS solver DB records installs; document divergences in `wiki/`.
+
 <!-- sigmaos-whats-next:begin -->
 
 ## What's next
